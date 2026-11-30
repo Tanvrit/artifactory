@@ -88,7 +88,8 @@ esac
                 "open": '#!/bin/sh\necho "$@" >> "$FIXTURE/started"\n[ "${TEST_ENGINE_NEVER_STARTS:-}" = true ] || touch "$FIXTURE/engine-started"\n',
                 "sleep": "#!/bin/sh\nexit 0\n",
                 "python3": '#!/bin/sh\necho old >> "$FIXTURE/python-calls"\nexit 89\n',
-                "launchctl": '#!/bin/sh\nexit 1\n',
+                "native-stat": '#!/bin/sh\n[ "$1" = -f ] && [ "$2" = %Su ] && [ "$3" = /dev/console ] || exit 2\nif [ "${TEST_CONSOLE_OWNER:-other}" = current ]; then id -un; else echo fixture-other-user; fi\n',
+                "launchctl": '#!/bin/sh\n[ "${TEST_GUI_SESSION:-false}" = true ]\n',
             }
             for tool in ["sha256sum", "timeout", "jq", "openssl"]:
                 scripts[tool] = "#!/bin/sh\nexit 0\n"
@@ -110,7 +111,14 @@ esac
             env = dict(os.environ, RUNNER_TEMP=directory, FIXTURE=directory, FIXTURE_PYTHON_DIR=str(python_dir), ANDROID_HOME=str(fixture_sdk), ANDROID_SDK_ROOT=str(fixture_sdk), PATH=os.pathsep.join([str(binary), "/usr/bin", "/bin"]), MACOS_CI_APPLICATION_DIRS=str(applications), GITHUB_PATH=str(root / "paths"), GITHUB_ENV=str(root / "environment"), RUNNER_TRACKING_ID="fixture-job-owned", TEST_SHARED_CONTEXT="preserved")
             env.pop("CI_REQUIRE_GITHUB_CLI", None)
             env.update(overrides)
-            result = subprocess.run(["/bin/bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+            # Darwin's absolute stat path must not accidentally invoke Linux stat.
+            # Replace only that native probe in the isolated test copy; its arguments
+            # and the production console-owner/LaunchAgent decision remain intact.
+            fixture_source = SCRIPT.read_text()
+            self.assertEqual(fixture_source.count("/usr/bin/stat"), 1)
+            fixture_script = root / "prepare-fixture.sh"
+            fixture_script.write_text(fixture_source.replace("/usr/bin/stat", shlex.quote(str(binary / "native-stat"))))
+            result = subprocess.run(["/bin/bash", str(fixture_script)], env=env, capture_output=True, text=True)
             files = {name: (root / name).read_text() if (root / name).exists() else "" for name in ["paths", "environment", "installed", "started", "brew-calls", "python-calls", "process-tracking"]}
             if result.returncode == 0 and overrides.get("TEST_FOLLOWUP_PYTHON") == "true":
                 # Actions prepends GITHUB_PATH entries for subsequent steps, last entry first.
@@ -328,9 +336,15 @@ esac
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_refuses_gui_tests_without_a_runner_gui_session(self):
-        result, _ = self.run_fixture(CI_REQUIRE_GUI="true")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("LaunchAgent", result.stdout)
+        for owner, session in (("other", "true"), ("current", "false")):
+            with self.subTest(owner=owner, session=session):
+                result, _ = self.run_fixture(CI_REQUIRE_GUI="true", TEST_CONSOLE_OWNER=owner, TEST_GUI_SESSION=session)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("LaunchAgent", result.stdout)
+
+    def test_accepts_gui_tests_only_for_the_runner_console_owner_with_a_gui_session(self):
+        result, _ = self.run_fixture(CI_REQUIRE_GUI="true", TEST_CONSOLE_OWNER="current", TEST_GUI_SESSION="true")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":
