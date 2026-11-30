@@ -16,9 +16,14 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on:
       group: tanvrit
-      labels: [self-hosted, macOS, ARM64]
+      labels: [self-hosted, Linux, ARM64]
     timeout-minutes: 10
     steps:
+      - name: Verify actual Linux ARM64 host
+        run: |
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = aarch64
+          python3 -I -c 'import sys; assert sys.version_info >= (3, 11)'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check shared preparation actions
         shell: bash

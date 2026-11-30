@@ -1,10 +1,10 @@
 # CI runner routing
 
-Portable CI uses the `tanvrit` runner group with `[self-hosted, Linux, X64]`
-(the eight `ovh-x64-*` runners) from 2026-11-01. Between 2026-10-19 and
-2026-11-01 it used `[self-hosted, macOS, ARM64]`, which put the whole org on two
-runners on one laptop; battery, sleep and network drops there turned into flaky
-failures. The shared Android/web/Firebase templates default to Linux X64.
+Portable CI uses the restored `tanvrit` pool with `[self-hosted, Linux, ARM64]`
+from 2026-11-30. New portable checks verify the actual Linux/aarch64 host.
+Previously the fleet used Linux X64 from 2026-11-01 and a temporary macOS ARM64
+release fallback while Linux ARM64 was offline. Existing in-flight releases retain
+their original workflow source; native and host-specific exceptions below remain.
 
 Only jobs that genuinely need macOS stay on `[self-hosted, macOS, ARM64]`:
 Xcode/xcodebuild, iOS/macOS signing and notarization, Kotlin/Native Apple
@@ -82,7 +82,9 @@ silently skipped or relabelled as macOS builds:
 ## Validation and rollout
 
 The shared preparation and compile SDK selection have executable fixture tests in
-`.github/actions/`, exercised by `selftest-macos-ci.yml`. Workflow changes are checked
+`.github/actions/`, exercised on Linux ARM64 by `selftest-macos-ci.yml`. These
+isolated fixtures mock host commands; actual LaunchServices behavior is qualified
+on macOS. Workflow changes are checked
 with YAML parsing, actionlint and the self-hosted runner guard. Publish Artifactory
 first because callers consume its shared actions and reusable workflows at `main`.
 Only then publish the caller workflow changes. Existing queued runs keep the labels
