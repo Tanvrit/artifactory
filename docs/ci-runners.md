@@ -36,6 +36,10 @@ A workflow change cannot make an offline or inaccessible runner accept jobs.
   via `open -g -a Docker.app` (Colima as the fallback) — and waits up to
   `CI_DOCKER_START_TIMEOUT` seconds (default 240). It still fails before a build if
   only the CLI exists or the engine never accepts connections.
+  These persistent engine launchers alone omit `RUNNER_TRACKING_ID`, so the job
+  that starts a shared engine cannot kill it during orphan cleanup while another
+  runner registration is using it. The preparation shell, readiness checks and
+  job-owned processes retain normal tracking; each job still removes its own containers.
 - Compose UI tests require the runner user to own an active console login. Start
   the runner as that user's LaunchAgent and keep the login session active. A system
   LaunchDaemon does not supply a native window server. These tests run directly on
