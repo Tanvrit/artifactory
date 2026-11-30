@@ -128,6 +128,9 @@ done
 # a runner whose engine is installed but stopped would fail every Docker job
 # until someone noticed. Start the engine behind the active context and wait
 # for it; a host with no engine still fails with the provisioning error.
+# Only the persistent engine launcher leaves this job's orphan-process custody.
+# macOS open forwards its environment; detaching a PID does not remove the runner
+# token inherited by Desktop/Colima children. Other job processes stay tracked.
 docker_ready() { docker info >/dev/null 2>&1; }
 start_docker_engine() {
   local context colima_bin profile app="" dir deadline
@@ -139,9 +142,9 @@ start_docker_engine() {
       profile=${context#colima}; profile=${profile#-}
       echo "Starting Colima${profile:+ profile $profile} for the Docker context $context"
       if [ -n "$profile" ]; then
-        "$colima_bin" start --profile "$profile" || true
+        env -u RUNNER_TRACKING_ID "$colima_bin" start --profile "$profile" || true
       else
-        "$colima_bin" start || true
+        env -u RUNNER_TRACKING_ID "$colima_bin" start || true
       fi
       ;;
     *)
@@ -150,10 +153,10 @@ start_docker_engine() {
       done
       if [ -n "$app" ]; then
         echo "Starting Docker Desktop ($app) for the Docker context ${context:-default}"
-        open -g -a "$app" || return 1
+        env -u RUNNER_TRACKING_ID open -g -a "$app" || return 1
       elif [ -n "$colima_bin" ]; then
         echo "Starting Colima for the Docker context ${context:-default}"
-        "$colima_bin" start || true
+        env -u RUNNER_TRACKING_ID "$colima_bin" start || true
       else
         return 1
       fi
