@@ -7,10 +7,12 @@ import json
 import os
 import re
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
+from zipfile import ZipFile
 
 import yaml
 
@@ -25,6 +27,7 @@ PUBLIC = {
 }
 PLAY = "Upload to Google Play"
 PLAY_PREFLIGHT = "Validate explicit Play upload prerequisites"
+PLAY_SYMBOLS_CHECK = "Recheck the verified Play symbol ZIP and exact release bundle"
 CI_RETENTION = "Retain signed Android verification artifacts"
 CI_FALLBACK = "Retain private Android draft fallback"
 CI_REQUIRED = "Require private Android CI retention"
@@ -32,12 +35,13 @@ CORE = {"Build APK + AAB", "Verify APK + AAB release signatures", "Rename + chec
 
 
 def enabled(condition, *, publication, play=False, supported=True, credentials=True,
-            retained=False, signature=True, allowlist=True, archive=False):
+            retained=False, signature=True, allowlist=True, archive=False, vendor=False):
     """Evaluate the boolean subset used by publication guards, with all calls forbidden."""
     values = {
         "inputs.publish_artifacts": publication,
         "inputs.upload_play_store": play,
         "inputs.retain_ci_artifacts": retained,
+        "inputs.vendor_native_symbol_sidecar": "fixture/vendor.zip" if vendor else "",
         "steps.guard.outputs.supported": str(supported).lower(),
         "steps.signature_verify.outcome": "success" if signature else "failure",
         "steps.ci_artifact_allowlist.outcome": "success" if allowlist else "failure",
@@ -475,7 +479,7 @@ else:
         self.assertTrue(enabled(self.steps[PLAY_PREFLIGHT]["if"], publication=False, play=True, credentials=False))
         self.assertIn("PLAY_SA_PRESENT", self.steps[PLAY_PREFLIGHT]["run"])
         self.assertIn("exit 1", self.steps[PLAY_PREFLIGHT]["run"])
-        self.assertEqual(self.steps[PLAY]["continue-on-error"], "${{ !inputs.upload_play_store }}")
+        self.assertEqual(self.steps[PLAY]["continue-on-error"], "${{ !inputs.upload_play_store && inputs.vendor_native_symbol_sidecar == '' }}")
         for name in PUBLIC:
             self.assertFalse(enabled(self.steps[name]["if"], publication=False, play=True), name)
 
@@ -511,6 +515,93 @@ else:
         self.assertLess(names.index(symbols_name), names.index("Rename + checksum artifacts"))
         self.assertNotIn("continue-on-error", self.steps[symbols_name])
         self.assertEqual("${{ inputs.required_native_symbol_libraries }}", self.steps[symbols_name]["with"]["require-libraries"])
+
+    def test_vendor_sidecar_is_private_opt_in_and_only_routed_to_the_pinned_play_step(self):
+        inputs = self.workflow["on"]["workflow_call"]["inputs"]
+        action = self.steps["Verify native debug symbols in the signed release bundle"]
+        for input_key, action_key in [("sidecar", "vendor-sidecar"), ("sha256", "vendor-sidecar-sha256"),
+                                      ("libraries", "vendor-sidecar-libraries")]:
+            workflow_key = "vendor_native_symbol_" + input_key
+            self.assertEqual("", inputs[workflow_key]["default"])
+            self.assertEqual("${{ inputs." + workflow_key + " }}", action["with"][action_key])
+        check = self.steps[PLAY_SYMBOLS_CHECK]
+        self.assertFalse(enabled(check["if"], publication=True))
+        self.assertFalse(enabled(check["if"], publication=False, vendor=True))
+        self.assertFalse(enabled(check["if"], publication=True, vendor=True, credentials=False))
+        self.assertTrue(enabled(check["if"], publication=True, vendor=True))
+        self.assertTrue(enabled(check["if"], publication=False, play=True, vendor=True))
+        play = self.steps[PLAY]
+        self.assertEqual("r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5", play["uses"])
+        self.assertEqual("${{ steps.native_symbols.outputs.play-symbols-path }}", play["with"]["debugSymbols"])
+        self.assertEqual("${{ steps.native_symbols.outputs.play-symbols-path }}", check["env"]["PLAY_SYMBOLS"])
+        order = list(self.steps)
+        self.assertEqual(order.index(PLAY) - 1, order.index(PLAY_SYMBOLS_CHECK))
+        for name in PUBLIC | {CI_RETENTION, CI_FALLBACK}:
+            self.assertNotIn("play-symbols-path", json.dumps(self.steps[name]), name)
+
+    def test_verified_supplier_zip_custody_is_rechecked_and_cleaned_before_publication(self):
+        directory = ROOT / ".github/actions/verify-android-native-debug-symbols"
+        action = yaml.load((directory / "action.yml").read_text(), Loader=yaml.BaseLoader)["runs"]["steps"][0]
+        self.assertEqual("${{ github.event.repository.private && 'true' || 'false' }}", action["env"]["CALLER_PRIVATE"])
+        elf = runpy.run_path(ROOT / "scripts/test-android-native-debug-symbols.py")["elf"]
+        with tempfile.TemporaryDirectory(prefix="synthetic-verified-symbols-") as temporary:
+            temp = Path(temporary)
+            checkout = temp / "caller checkout"
+            checkout.mkdir()
+            bundle_dir = checkout / "bundle release"
+            bundle_dir.mkdir()
+            bundle = bundle_dir / "fixture.aab"
+            with ZipFile(bundle, "w") as archive:
+                archive.writestr("base/lib/arm64-v8a/libfixture.so", elf())
+            supplier = checkout / "supplier.zip"
+            with ZipFile(supplier, "w") as archive:
+                archive.writestr("arm64-v8a/libfixture.so", elf(symbols="static"))
+            output = temp / "output"
+            output.touch()
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(temp),
+                   "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(temp / "summary"),
+                   "GITHUB_WORKSPACE": str(checkout), "ACTION_DIR": str(directory), "BUNDLE_DIR": str(bundle_dir),
+                   "REQUIRED_LIBRARIES": "", "VENDOR_SIDECAR": "supplier.zip", "VENDOR_SIDECAR_LIBRARIES": "libfixture.so",
+                   "VENDOR_SIDECAR_SHA256": hashlib.sha256(supplier.read_bytes()).hexdigest()}
+
+            def run(script, **variables):
+                return subprocess.run(["bash", "-c", script], env=env | variables,
+                                      capture_output=True, text=True, timeout=30)
+
+            for rejection in ({"CALLER_PRIVATE": "false"}, {"CALLER_PRIVATE": "true", "VENDOR_SIDECAR_SHA256": "0" * 64},
+                              {"CALLER_PRIVATE": "true", "VENDOR_SIDECAR": "../supplier.zip"}):
+                result = run(action["run"], **rejection)
+                self.assertNotEqual(0, result.returncode)
+                self.assertEqual("", output.read_text())
+                self.assertFalse(list(temp.glob("android-symbols.*")))
+            result = run(action["run"], CALLER_PRIVATE="true")
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            self.assertEqual({"bundle-sha256", "play-symbols-path", "play-symbols-sha256"}, set(fields))
+            zip_path = Path(fields["play-symbols-path"])
+            self.assertEqual(0o700, zip_path.parent.stat().st_mode & 0o777)
+            self.assertIn("Supplier entries: 1", (temp / "summary").read_text())
+            with ZipFile(zip_path) as archive:
+                self.assertEqual(["arm64-v8a/libfixture.so"], archive.namelist())
+            renamed = checkout / "fixture-1.0.0-android.aab"
+            bundle.rename(renamed)
+            sealed = {"PLAY_TRACK": "internal", "RELEASE_BUNDLE": str(renamed),
+                      "RELEASE_BUNDLE_SHA256": fields["bundle-sha256"], "PLAY_SYMBOLS": str(zip_path),
+                      "PLAY_SYMBOLS_SHA256": fields["play-symbols-sha256"]}
+            preflight = self.steps[PLAY_SYMBOLS_CHECK]["run"]
+            self.assertEqual(0, run(preflight, **sealed).returncode)
+            self.assertNotEqual(0, run(preflight, **(sealed | {"PLAY_TRACK": "internalsharing"})).returncode)
+            original_bundle = renamed.read_bytes()
+            renamed.write_bytes(b"stale replacement bundle")
+            self.assertNotEqual(0, run(preflight, **sealed).returncode)
+            renamed.write_bytes(original_bundle)
+            zip_path.write_bytes(b"stale replacement symbols")
+            self.assertNotEqual(0, run(preflight, **sealed).returncode)
+            cleanup = self.steps["Clean up the job-private Play symbol ZIP"]["run"]
+            self.assertNotEqual(0, run(cleanup, PLAY_SYMBOLS=str(supplier)).returncode)
+            self.assertEqual(0, run(cleanup, PLAY_SYMBOLS=str(zip_path)).returncode)
+            self.assertFalse(zip_path.parent.exists())
+            self.assertTrue(supplier.is_file())
 
     def test_normal_pr_smoke_proves_failed_composite_output_and_preserves_original_outcome(self):
         workflow = yaml.load((ROOT / ".github/workflows/selftest-release-publication.yml").read_text(),

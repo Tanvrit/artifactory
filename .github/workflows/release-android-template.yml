@@ -67,6 +67,21 @@ on:
         type: string
         required: false
         default: ''
+      vendor_native_symbol_sidecar:
+        description: 'Opt-in pinned supplier symbol ZIP in the private caller checkout.'
+        type: string
+        required: false
+        default: ''
+      vendor_native_symbol_sha256:
+        description: 'SHA-256 pin for the caller supplier ZIP.'
+        type: string
+        required: false
+        default: ''
+      vendor_native_symbol_libraries:
+        description: 'Comma-separated supplier library basenames whose packaged ABIs must all match.'
+        type: string
+        required: false
+        default: ''
       application_id:
         description: 'Android application ID (e.g. com.tanvrit.friendly)'
         type: string
@@ -379,11 +394,15 @@ jobs:
         run: ':'
 
       - name: Verify native debug symbols in the signed release bundle
+        id: native_symbols
         if: steps.guard.outputs.supported == 'true'
         uses: Tanvrit/artifactory/.github/actions/verify-android-native-debug-symbols@main
         with:
           bundle-dir: ${{ steps.guard.outputs.module_dir }}/build/outputs/bundle/release
           require-libraries: ${{ inputs.required_native_symbol_libraries }}
+          vendor-sidecar: ${{ inputs.vendor_native_symbol_sidecar }}
+          vendor-sidecar-sha256: ${{ inputs.vendor_native_symbol_sha256 }}
+          vendor-sidecar-libraries: ${{ inputs.vendor_native_symbol_libraries }}
 
       - name: Rename + checksum artifacts
         if: steps.guard.outputs.supported == 'true'
@@ -896,9 +915,44 @@ jobs:
 
       # Existing release publication keeps its Play behavior. A validation run
       # needs the separate explicit upload_play_store opt-in, even with credentials.
+      - name: Recheck the verified Play symbol ZIP and exact release bundle
+        if: steps.guard.outputs.supported == 'true' && (inputs.publish_artifacts || inputs.upload_play_store) && env.PLAY_SA_PRESENT == 'true' && inputs.vendor_native_symbol_sidecar != ''
+        shell: bash
+        env:
+          PLAY_SA_PRESENT: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON != '' && 'true' || 'false' }}
+          PLAY_TRACK: ${{ inputs.play_track }}
+          RELEASE_BUNDLE: ${{ inputs.product }}-${{ inputs.version }}-android.aab
+          RELEASE_BUNDLE_SHA256: ${{ steps.native_symbols.outputs.bundle-sha256 }}
+          PLAY_SYMBOLS: ${{ steps.native_symbols.outputs.play-symbols-path }}
+          PLAY_SYMBOLS_SHA256: ${{ steps.native_symbols.outputs.play-symbols-sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$PLAY_TRACK" == internalsharing ]]; then
+            echo '::error::Play internal app sharing cannot attach native debug symbols. Use a release track.'
+            exit 1
+          fi
+          if [[ ! -f "$PLAY_SYMBOLS" || -L "$PLAY_SYMBOLS" || ! -f "$RELEASE_BUNDLE" || -L "$RELEASE_BUNDLE" ||
+                ! "$PLAY_SYMBOLS_SHA256" =~ ^[0-9a-f]{64}$ || ! "$RELEASE_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo '::error::Verified bundle and Play symbol ZIP are required before upload.'
+            exit 1
+          fi
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import sys
+
+          for name in ('RELEASE_BUNDLE', 'PLAY_SYMBOLS'):
+              digest = hashlib.sha256()
+              with open(os.environ[name], 'rb') as artifact:
+                  for chunk in iter(lambda: artifact.read(1024 * 1024), b''):
+                      digest.update(chunk)
+              if digest.hexdigest() != os.environ[name + '_SHA256']:
+                  sys.exit('::error::The bundle or Play symbol ZIP changed after verification.')
+          PY
+
       - name: Upload to Google Play
         if: steps.guard.outputs.supported == 'true' && (inputs.publish_artifacts || inputs.upload_play_store) && env.PLAY_SA_PRESENT == 'true'
-        continue-on-error: ${{ !inputs.upload_play_store }}
+        continue-on-error: ${{ !inputs.upload_play_store && inputs.vendor_native_symbol_sidecar == '' }}
         env:
           PLAY_SA_PRESENT: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON != '' && 'true' || 'false' }}
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
@@ -906,9 +960,25 @@ jobs:
           serviceAccountJsonPlainText: ${{ secrets.PLAY_STORE_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ inputs.application_id }}
           releaseFiles: ${{ inputs.product }}-${{ inputs.version }}-android.aab
+          debugSymbols: ${{ steps.native_symbols.outputs.play-symbols-path }}
           track: ${{ inputs.play_track }}
           status: completed
           changesNotSentForReview: false
+
+      - name: Clean up the job-private Play symbol ZIP
+        if: always() && steps.native_symbols.outputs.play-symbols-path != ''
+        shell: bash
+        env:
+          PLAY_SYMBOLS: ${{ steps.native_symbols.outputs.play-symbols-path }}
+        run: |
+          set -euo pipefail
+          case "$PLAY_SYMBOLS" in
+            "$RUNNER_TEMP"/android-symbols.????????/play-symbols.zip)
+              rm -f -- "$PLAY_SYMBOLS"
+              rmdir -- "${PLAY_SYMBOLS%/*}"
+              ;;
+            *) echo '::error::Unexpected Play symbol ZIP cleanup path.'; exit 1 ;;
+          esac
 
       - name: Dispatch manifest update
         if: steps.guard.outputs.supported == 'true' && inputs.publish_artifacts && env.ARTIFACTS_TOKEN_PRESENT == 'true'

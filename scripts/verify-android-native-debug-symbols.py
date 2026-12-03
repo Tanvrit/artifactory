@@ -7,10 +7,11 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import sys
-from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 import zlib
 
 
@@ -25,10 +26,12 @@ MODULE = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 RUNTIME_PATH = re.compile(rf"({MODULE})/lib/([^/]+)/({LIBRARY})")
 METADATA_PATH = "BUNDLE-METADATA/com.android.tools.build.debugsymbols"
 SYMBOL_PATH = re.compile(rf"([^/]+)/({LIBRARY})\.(sym|dbg)")
+PLAY_SYMBOL_PATH = re.compile(rf"([^/]+)/({LIBRARY})")
 MAX_ZIP_ENTRIES = 50_000
 MAX_NATIVE_ENTRIES = 1_024
 MAX_NATIVE_MEMBER = 512 * 1024 * 1024
 MAX_NATIVE_TOTAL = 4 * 1024 * 1024 * 1024
+MAX_PLAY_SYMBOLS_ZIP = 1_600_000_000
 MAX_ELF_TABLE = 64 * 1024 * 1024
 MAX_ELF_NOTE = 64 * 1024
 
@@ -54,6 +57,14 @@ class ElfEvidence:
     build_id: str | None
     static_symbols: bool
     dwarf: bool
+
+
+@dataclass(frozen=True)
+class VendorSidecar:
+    path: Path
+    sha256: str
+    libraries: frozenset[str]
+    output: Path
 
 
 def read_at(file, member_size, offset, size):
@@ -303,11 +314,121 @@ def bundle_entries(bundle):
     return runtimes, symbols
 
 
-def verify_bundle(path, required_libraries):
+def file_sha256(file):
+    file.seek(0)
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: file.read(1024 * 1024), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def vendor_entries(archive, expected, embedded):
+    entries = archive.infolist()
+    if len(entries) > MAX_NATIVE_ENTRIES:
+        raise VerificationError("vendor sidecar has too many archive members")
+    result = {}
+    for entry in entries:
+        match = PLAY_SYMBOL_PATH.fullmatch(entry.filename)
+        if not match or entry.orig_filename != entry.filename or match.group(1) not in ABI_ELF:
+            raise VerificationError("vendor sidecar must contain only ABI/library.so paths")
+        key = match.groups()
+        if key in result:
+            raise VerificationError(f"duplicate vendor symbols for {entry.filename}")
+        if key not in expected:
+            raise VerificationError(f"unexpected vendor symbols for {entry.filename}")
+        if key in embedded:
+            raise VerificationError(f"vendor symbols overlap embedded metadata for {entry.filename}")
+        result[key] = entry
+    if missing := sorted(expected - result.keys()):
+        raise VerificationError(f"vendor sidecar omits {len(missing)} packaged library/ABI entries, including {'/'.join(missing[0])}")
+    return result
+
+
+def write_play_symbols(output, bundle, embedded, vendor, supplied):
+    combined = {key: (bundle, entry) for key, (entry, _) in embedded.items()}
+    combined.update({key: (vendor, entry) for key, entry in supplied.items()})
+    expanded_size = sum(entry.file_size for _, entry in combined.values())
+    if expanded_size > MAX_NATIVE_TOTAL:
+        raise VerificationError("combined Play symbol archive exceeds the bounded native verification workload")
+
+    # Exclusive creation keeps an unrelated existing archive safe. The ZIP is only
+    # exposed to the publishing step after its write, CRC checks, and receipt succeed.
+    with output.open("x+b") as output_file:
+        try:
+            with ZipFile(output_file, "w") as play:
+                for (abi, library), (archive, entry) in sorted(combined.items()):
+                    target = ZipInfo(f"{abi}/{library}")
+                    target.create_system = 3
+                    target.external_attr = (stat.S_IFREG | 0o644) << 16
+                    target.compress_type = ZIP_DEFLATED
+                    with archive.open(entry) as source, play.open(target, "w") as destination:
+                        shutil.copyfileobj(source, destination, length=1024 * 1024)
+            size = output_file.tell()
+            if size > MAX_PLAY_SYMBOLS_ZIP:
+                raise VerificationError("combined archive exceeds Google Play's native debug ZIP size limit")
+            return size, file_sha256(output_file)
+        except BaseException:
+            output.unlink()
+            raise
+
+
+def add_vendor_symbols(bundle, embedded, libraries, sidecar, bundle_sha256):
+    if sidecar.path.is_symlink() or not sidecar.path.is_file():
+        raise VerificationError("vendor sidecar must be a regular local file")
+    vendor_libraries = [row for row in libraries if row["library"] in sidecar.libraries]
+    absent = sidecar.libraries - {row["library"] for row in vendor_libraries}
+    if absent:
+        raise VerificationError(f"vendor sidecar library is absent from the signed bundle: {sorted(absent)[0]}")
+    expected = {(row["abi"], row["library"]) for row in vendor_libraries}
+
+    with sidecar.path.open("rb") as package:
+        if package.seek(0, 2) > MAX_PLAY_SYMBOLS_ZIP or file_sha256(package) != sidecar.sha256:
+            raise VerificationError("vendor sidecar size or SHA-256 does not match its pin")
+        with ZipFile(package) as archive:
+            supplied = vendor_entries(archive, expected, embedded)
+            if sum(entry.file_size for entry in supplied.values()) > MAX_NATIVE_TOTAL:
+                raise VerificationError("vendor sidecar exceeds the bounded native debug verification workload")
+            metadata = {}
+            for (abi, library), entry in sorted(supplied.items()):
+                evidence = inspect_member(archive, entry, abi, inspect_symbols=True)
+                if not (evidence.static_symbols or evidence.dwarf):
+                    raise VerificationError(f"vendor symbols for {entry.filename} have no usable static symbols or DWARF")
+                metadata[abi, library] = evidence
+
+            for row in vendor_libraries:
+                key = (row["abi"], row["library"])
+                evidence = metadata[key]
+                runtime_path = f"{row['module']}/{'/'.join(key)}"
+                if row["buildId"] is None:
+                    raise VerificationError(f"cannot match vendor symbols for {runtime_path} without a runtime GNU build ID")
+                if row["buildId"] != evidence.build_id:
+                    raise VerificationError(f"vendor symbols build ID mismatch for {runtime_path}")
+                row["symbols"] = {
+                    "path": supplied[key].filename,
+                    "format": "elf",
+                    "source": "vendor-sidecar",
+                    "staticSymbols": evidence.static_symbols,
+                    "dwarf": evidence.dwarf,
+                }
+
+            size, digest = write_play_symbols(sidecar.output, bundle, embedded, archive, supplied)
+    return {
+        "bundleSha256": bundle_sha256,
+        "inputSha256": sidecar.sha256,
+        "inputEntryCount": len(supplied),
+        "coveredLibraryCount": len(vendor_libraries),
+        "playSymbolsSha256": digest,
+        "playSymbolsSize": size,
+        "playSymbolsEntryCount": len(embedded) + len(supplied),
+    }
+
+
+def verify_bundle(path, required_libraries, sidecar=None):
     if path.is_symlink() or not path.is_file():
         raise VerificationError("the App Bundle must be a regular local file")
     libraries = []
     required_missing = set(required_libraries)
+    vendor_receipt = None
     with path.open("rb") as artifact:
         with ZipFile(artifact) as bundle:
             runtimes, symbols = bundle_entries(bundle)
@@ -345,10 +466,11 @@ def verify_bundle(path, required_libraries):
                     }
                 libraries.append(row)
                 required_missing.discard(library)
-        artifact.seek(0)
-        bundle_sha256 = hashlib.sha256()
-        for chunk in iter(lambda: artifact.read(1024 * 1024), b""):
-            bundle_sha256.update(chunk)
+            bundle_sha256 = file_sha256(artifact)
+            if sidecar is not None:
+                if required_missing or any(row["required"] and row["symbols"] is None for row in libraries):
+                    raise VerificationError("required owned libraries need embedded metadata before combining vendor symbols")
+                vendor_receipt = add_vendor_symbols(bundle, symbols, libraries, sidecar, bundle_sha256)
 
     covered = sum(record["symbols"] is not None for record in libraries)
     total = len(libraries)
@@ -360,9 +482,9 @@ def verify_bundle(path, required_libraries):
         status = "partial"
     else:
         status = "symbols-missing"
-    return {
+    report = {
         "schemaVersion": 1,
-        "bundleSha256": bundle_sha256.hexdigest(),
+        "bundleSha256": bundle_sha256,
         "status": status,
         "nativeLibraryCount": total,
         "embeddedMetadataCount": len(metadata),
@@ -375,6 +497,9 @@ def verify_bundle(path, required_libraries):
         ],
         "libraries": libraries,
     }
+    if vendor_receipt is not None:
+        report["vendorSidecar"] = vendor_receipt
+    return report
 
 
 def main():
@@ -382,12 +507,27 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True, help="Path to the signed Android App Bundle")
     parser.add_argument("--require-library", action="append", default=[], help="Require matching symbols for every packaged ABI of this library")
     parser.add_argument("--report", type=Path, help="Write an exact-bundle JSON receipt at a new path")
+    parser.add_argument("--vendor-sidecar", type=Path, help="Read a pinned supplier ZIP containing ABI/library.so symbol ELFs")
+    parser.add_argument("--vendor-sidecar-sha256", help="Expected SHA-256 of the supplier ZIP")
+    parser.add_argument("--vendor-sidecar-library", action="append", default=[], help="Require vendor coverage for every packaged ABI of this library")
+    parser.add_argument("--play-symbols-output", type=Path, help="Write combined verified symbols at a new ZIP path")
     args = parser.parse_args()
     required = set(args.require_library)
     if len(required) > MAX_NATIVE_ENTRIES or not all(re.fullmatch(LIBRARY, name) for name in required):
         parser.error("--require-library must identify a valid lib*.so basename")
+    sidecar = None
+    sidecar_arguments = (args.vendor_sidecar, args.vendor_sidecar_sha256, args.vendor_sidecar_library, args.play_symbols_output)
+    if any(sidecar_arguments):
+        if not all(sidecar_arguments) or args.report is None:
+            parser.error("all vendor sidecar options and --report are required together")
+        names = frozenset(args.vendor_sidecar_library)
+        if len(names) > MAX_NATIVE_ENTRIES or not all(re.fullmatch(LIBRARY, name) for name in names):
+            parser.error("--vendor-sidecar-library must identify a valid lib*.so basename")
+        if not re.fullmatch(r"[0-9a-f]{64}", args.vendor_sidecar_sha256):
+            parser.error("--vendor-sidecar-sha256 must contain 64 lower-case hex digits")
+        sidecar = VendorSidecar(args.vendor_sidecar, args.vendor_sidecar_sha256, names, args.play_symbols_output)
     try:
-        report = verify_bundle(args.bundle, required)
+        report = verify_bundle(args.bundle, required, sidecar)
         if args.report is not None:
             with args.report.open("x", encoding="utf-8") as output:
                 json.dump(report, output, indent=2, sort_keys=True)
