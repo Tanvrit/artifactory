@@ -1,0 +1,67 @@
+name: Verify Android native debug symbols
+description: Verify authentic native symbol metadata in an already signed release AAB and report coverage.
+inputs:
+  bundle-dir:
+    description: Caller directory containing exactly one signed release Android App Bundle.
+    required: true
+  require-libraries:
+    description: Comma-separated native library basenames that must be covered for every ABI that ships them.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Inspect native symbols in the signed App Bundle
+      shell: bash
+      env:
+        BUNDLE_DIR: ${{ inputs.bundle-dir }}
+        REQUIRED_LIBRARIES: ${{ inputs.require-libraries }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        test -d "$BUNDLE_DIR"
+        bundle_count=0
+        bundle=''
+        while IFS= read -r -d '' candidate; do
+          bundle_count=$((bundle_count + 1))
+          bundle=$candidate
+        done < <(find "$BUNDLE_DIR" -type f -name '*.aab' -print0)
+        if [[ "$bundle_count" -ne 1 ]]; then
+          echo '::error::Native symbols must be verified against exactly one signed Android App Bundle.'
+          exit 1
+        fi
+        custody=$(mktemp -d "$RUNNER_TEMP/android-symbols.XXXXXXXX")
+        trap 'rm -f "$custody/coverage.json"; rmdir "$custody"' EXIT
+        options=(--bundle "$bundle" --report "$custody/coverage.json")
+        if [[ -n "$REQUIRED_LIBRARIES" ]]; then
+          IFS=, read -r -a required <<< "$REQUIRED_LIBRARIES"
+          for library in "${required[@]}"; do
+            options+=(--require-library "$library")
+          done
+        fi
+        verification=0
+        python3 "$ACTION_DIR/../../../scripts/verify-android-native-debug-symbols.py" "${options[@]}" || verification=$?
+        if [[ ! -f "$custody/coverage.json" ]]; then
+          if [[ "$verification" -ne 0 ]]; then exit "$verification"; fi
+          echo '::error::The Android native symbol verifier did not produce its coverage report.'
+          exit 1
+        fi
+        python3 - "$custody/coverage.json" <<'PYTHON'
+        import json
+        import os
+        import sys
+
+        with open(sys.argv[1]) as report:
+            coverage = json.load(report)
+        with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
+            print('\n### Android native debug symbols\n', file=summary)
+            print(f"- Coverage: `{coverage['status']}` ({coverage['coveredLibraryCount']}/{coverage['nativeLibraryCount']} libraries)", file=summary)
+            print(f"- Signed App Bundle SHA-256: `{coverage['bundleSha256']}`", file=summary)
+            for library in coverage['requiredLibrariesAbsent']:
+                print(f'- Required library `{library}` was absent from the bundle.', file=summary)
+            missing = [record for record in coverage['libraries'] if record['symbols'] is None]
+            if missing:
+                print('\n| Module | ABI | Library | ELF build ID |\n| --- | --- | --- | --- |', file=summary)
+                for record in missing:
+                    print(f"| {record['module']} | {record['abi']} | `{record['library']}` | `{record['buildId'] or 'unavailable'}` |", file=summary)
+        PYTHON
+        exit "$verification"

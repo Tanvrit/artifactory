@@ -4,6 +4,13 @@ inputs:
   compile-sdk:
     description: Override the compile API level, for example 36, 37 or 37.1.
     default: ''
+  ndk-version:
+    description: Exact side-by-side Android NDK for native release symbols. Leave empty when unused.
+    default: ''
+outputs:
+  symbols-init-script:
+    description: Gradle init script for setting the native symbol level on a release application module.
+    value: ${{ steps.resolve.outputs.symbols_init_script }}
 runs:
   using: composite
   steps:
@@ -28,6 +35,7 @@ runs:
         fi
         printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$sdk_dir" "$sdk_dir" >> "$GITHUB_ENV"
         echo "compile_sdk=$compile_sdk" >> "$GITHUB_OUTPUT"
+        printf 'symbols_init_script=%s/native-symbols.init.gradle\n' "$ACTION_DIR" >> "$GITHUB_OUTPUT"
     - name: Install platform tools using the host OS archive
       uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       with:
@@ -43,3 +51,10 @@ runs:
       run: |
         set -euo pipefail
         bash "$ACTION_DIR/ensure-platform.sh"
+    - name: Ensure the requested Android NDK is installed
+      if: inputs.ndk-version != ''
+      shell: bash
+      env:
+        NDK_VERSION: ${{ inputs.ndk-version }}
+        ACTION_DIR: ${{ github.action_path }}
+      run: python3 "$ACTION_DIR/ensure-ndk.py"

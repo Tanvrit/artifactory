@@ -3,23 +3,43 @@ on:
   workflow_dispatch:
   pull_request:
     paths:
+      - '.github/actions/android-sdk/**'
+      - '.github/actions/verify-android-native-debug-symbols/**'
       - '.github/actions/verify-android-signatures/**'
       - '.github/workflows/release-android-template.yml'
       - '.github/workflows/selftest-release-publication.yml'
       - 'scripts/test-android-bundle-signatures.py'
+      - 'scripts/test-android-native-debug-symbols.py'
+      - 'scripts/verify-android-native-debug-symbols.py'
       - 'scripts/test-android-verification-action.py'
       - 'scripts/test-release-publication.py'
   push:
     paths:
+      - '.github/actions/android-sdk/**'
+      - '.github/actions/verify-android-native-debug-symbols/**'
       - '.github/actions/verify-android-signatures/**'
       - '.github/workflows/release-android-template.yml'
       - '.github/workflows/selftest-release-publication.yml'
       - 'scripts/test-android-bundle-signatures.py'
+      - 'scripts/test-android-native-debug-symbols.py'
+      - 'scripts/verify-android-native-debug-symbols.py'
       - 'scripts/test-android-verification-action.py'
       - 'scripts/test-release-publication.py'
 permissions:
   contents: read
 jobs:
+  native-symbol-metadata:
+    runs-on:
+      group: tanvrit
+      labels: [self-hosted, Linux, ARM64]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check native symbol validation with synthetic Android bundles
+        run: python3 -B scripts/test-android-native-debug-symbols.py -v
+
   publication-guards:
     runs-on:
       group: tanvrit

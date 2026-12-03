@@ -483,7 +483,7 @@ else:
         workflow = yaml.load((ROOT / ".github/workflows/selftest-release-publication.yml").read_text(),
                              Loader=yaml.BaseLoader)
         self.assertEqual("read", workflow["permissions"]["contents"])
-        self.assertEqual({"publication-guards"}, set(workflow["jobs"]))
+        self.assertEqual({"publication-guards", "native-symbol-metadata"}, set(workflow["jobs"]))
         steps = workflow["jobs"]["publication-guards"]["steps"]
         java = next(step for step in steps if step.get("uses", "").startswith("actions/setup-java@"))
         self.assertEqual("21", java["with"]["java-version"])
@@ -498,6 +498,19 @@ else:
                 self.assertIn("scripts/" + script, workflow["on"][event]["paths"])
         for event in ("pull_request", "push"):
             self.assertIn(".github/actions/verify-android-signatures/**", workflow["on"][event]["paths"])
+
+    def test_native_symbols_are_configured_and_checked_on_the_signed_bundle(self):
+        plan = self.steps["Prepare Android SDK"]
+        self.assertEqual("${{ inputs.android_ndk_version }}", plan["with"]["ndk-version"])
+        build = self.steps["Build APK + AAB"]
+        self.assertIn('--init-script "$ANDROID_NATIVE_SYMBOLS_INIT_SCRIPT"', build["run"])
+        self.assertEqual("${{ inputs.gradle_module }}", build["env"]["ANDROID_RELEASE_SYMBOL_MODULE"])
+        names = list(self.steps)
+        symbols_name = "Verify native debug symbols in the signed release bundle"
+        self.assertLess(names.index("Verify APK + AAB release signatures"), names.index(symbols_name))
+        self.assertLess(names.index(symbols_name), names.index("Rename + checksum artifacts"))
+        self.assertNotIn("continue-on-error", self.steps[symbols_name])
+        self.assertEqual("${{ inputs.required_native_symbol_libraries }}", self.steps[symbols_name]["with"]["require-libraries"])
 
     def test_normal_pr_smoke_proves_failed_composite_output_and_preserves_original_outcome(self):
         workflow = yaml.load((ROOT / ".github/workflows/selftest-release-publication.yml").read_text(),
