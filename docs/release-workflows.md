@@ -163,6 +163,27 @@ An explicit Android `upload_play_store: true` request fails if its Play credenti
 is absent or the upload fails; default release callers retain their existing
 optional upload failure behavior.
 
+Android releases verify the native metadata inside the signed AAB. Set
+`required_native_symbol_libraries` to a comma-separated list of owned library names
+that must have embedded symbols in every packaged ABI. For stripped dependencies,
+keep any approved supplier ZIP, its license and provenance in the private app repo.
+Set `vendor_native_symbol_sidecar` to its workspace-relative path, pin its digest
+with `vendor_native_symbol_sha256`, and list its library basenames in
+`vendor_native_symbol_libraries`. Supply a ZIP with `<abi>/libname.so` entries.
+Every packaged ABI of every listed library must have usable symbols with the exact
+runtime ELF GNU Build ID. Extra, missing and overlapping entries fail verification.
+Update the sidecar and its digest when a dependency or ABI set changes.
+
+The verifier preserves embedded `.sym` and `.dbg` contents in the combined ZIP
+and records coverage and both SHA-256s. A separate publisher can consume the
+composite's `bundle-sha256`, `play-symbols-path` and `play-symbols-sha256` outputs.
+Publishers must recheck both digests, attach the ZIP to the new bundle's version
+in the same Play edit before updating tracks, and remove the temporary ZIP when
+the job ends. Only Play receives the generated ZIP. The release summary reports
+uncovered libraries even when Play accepts the archive. See [Google's native
+debug symbol layout](https://developer.android.com/build/include-native-symbols)
+and [Play's symbol upload API](https://developers.google.com/android-publisher/api-ref/rest/v3/edits.deobfuscationfiles/upload).
+
 Android callers may separately opt into `retain_ci_artifacts: true` (default false).
 After signature verification and checksum validation, a private calling repository
 retains exactly its signed APK/AAB and their two SHA-256 sidecars for three days in

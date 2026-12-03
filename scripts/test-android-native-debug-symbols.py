@@ -89,8 +89,18 @@ class NativeDebugMetadataTest(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.bundle = Path(self.directory.name) / "test.aab"
 
+    def vendor_sidecar(self, entries, *libraries):
+        path = self.bundle.with_name("vendor.zip")
+        self.write_zip(path, entries)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        return VERIFIER["VendorSidecar"](path, digest, frozenset(libraries), self.bundle.with_name("combined.zip"))
+
     def write_bundle(self, *entries):
-        with ZipFile(self.bundle, "w", compression=ZIP_DEFLATED) as archive:
+        self.write_zip(self.bundle, entries)
+
+    @staticmethod
+    def write_zip(path, entries):
+        with ZipFile(path, "w", compression=ZIP_DEFLATED) as archive:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore", UserWarning)
                 for name, contents in entries:
@@ -216,6 +226,99 @@ class NativeDebugMetadataTest(unittest.TestCase):
                 self.write_bundle(*entries)
                 with self.assertRaisesRegex(VERIFICATION_ERROR, problem):
                     CHECK(self.bundle, set())
+
+    def test_combines_mixed_embedded_formats_with_exact_supplier_symbols(self):
+        static = elf(symbols="static")
+        dwarf = elf(dwarf=True, compressed=True)
+        self.write_bundle(("base/lib/arm64-v8a/libstatic.so", elf()),
+                          ("base/lib/arm64-v8a/libdwarf.so", elf()),
+                          ("base/lib/arm64-v8a/libsupplier.so", elf()),
+                          ("base/lib/x86_64/libsupplier.so", elf("x86_64")),
+                          ("base/lib/arm64-v8a/libunknown.so", elf()),
+                          (f"{PREFIX}/arm64-v8a/libstatic.so.sym", static),
+                          (f"{PREFIX}/arm64-v8a/libdwarf.so.dbg", dwarf))
+        vendor = self.vendor_sidecar((("arm64-v8a/libsupplier.so", static),
+                                      ("x86_64/libsupplier.so", elf("x86_64", symbols="static"))), "libsupplier.so")
+        report = CHECK(self.bundle, {"libstatic.so"}, vendor)
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["coveredLibraryCount"], 4)
+        self.assertEqual(report["embeddedMetadataCount"], 2)
+        self.assertEqual(report["vendorSidecar"]["coveredLibraryCount"], 2)
+        self.assertEqual(report["vendorSidecar"]["bundleSha256"], report["bundleSha256"])
+        self.assertEqual(report["vendorSidecar"]["playSymbolsSha256"], hashlib.sha256(vendor.output.read_bytes()).hexdigest())
+        self.assertEqual(report["vendorSidecar"]["playSymbolsSize"], vendor.output.stat().st_size)
+        self.assertEqual({row["symbols"].get("source") for row in report["libraries"] if row["symbols"]}, {None, "vendor-sidecar"})
+        with ZipFile(vendor.output) as combined:
+            self.assertIsNone(combined.testzip())
+            self.assertEqual(combined.namelist(), ["arm64-v8a/libdwarf.so", "arm64-v8a/libstatic.so",
+                                                  "arm64-v8a/libsupplier.so", "x86_64/libsupplier.so"])
+            self.assertEqual(combined.read("arm64-v8a/libdwarf.so"), dwarf)
+            self.assertEqual(combined.read("arm64-v8a/libstatic.so"), static)
+            self.assertEqual(combined.read("arm64-v8a/libsupplier.so"), static)
+        with self.assertRaises(FileExistsError):
+            CHECK(self.bundle, set(), vendor)
+        self.assertEqual(hashlib.sha256(vendor.output.read_bytes()).hexdigest(), report["vendorSidecar"]["playSymbolsSha256"])
+
+    def test_vendor_sidecar_rejects_stale_pin_and_leaves_no_output(self):
+        self.write_bundle(("base/lib/arm64-v8a/libsupplier.so", elf()))
+        vendor = self.vendor_sidecar((("arm64-v8a/libsupplier.so", elf(symbols="static")),), "libsupplier.so")
+        stale = VERIFIER["VendorSidecar"](vendor.path, "0" * 64, vendor.libraries, vendor.output)
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "SHA-256"):
+            CHECK(self.bundle, set(), stale)
+        self.assertFalse(vendor.output.exists())
+
+    def test_vendor_sidecar_rejects_incomplete_extra_duplicate_and_unsafe_entries(self):
+        static = ("arm64-v8a/libsupplier.so", elf(symbols="static"))
+        x86 = ("x86_64/libsupplier.so", elf("x86_64", symbols="static"))
+        self.write_bundle(("base/lib/arm64-v8a/libsupplier.so", elf()),
+                          ("base/lib/x86_64/libsupplier.so", elf("x86_64")))
+        for entries, problem in [((static,), "omits 1"), ((static, x86, static), "duplicate"),
+                                 ((static, x86, ("x86/libsupplier.so", elf("x86"))), "unexpected"),
+                                 ((static, x86, ("../arm64-v8a/libsupplier.so", elf())), "only ABI/library.so")]:
+            with self.subTest(problem=problem):
+                vendor = self.vendor_sidecar(entries, "libsupplier.so")
+                with self.assertRaisesRegex(VERIFICATION_ERROR, problem):
+                    CHECK(self.bundle, set(), vendor)
+                self.assertFalse(vendor.output.exists())
+        vendor = self.vendor_sidecar((static, x86), "libsupplier.so", "libnotpresent.so")
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "absent from the signed bundle"):
+            CHECK(self.bundle, set(), vendor)
+
+    def test_vendor_sidecar_rejects_bad_runtime_matches_or_unusable_payloads(self):
+        entries = (("base/lib/arm64-v8a/libsupplier.so", elf()),)
+        for runtime, payload, problem in [
+            (entries, elf(identifier=b"another build", symbols="static"), "build ID mismatch"),
+            (entries, elf("x86_64", symbols="static"), "does not match the Android ABI"),
+            (entries, elf(symbols="dynamic"), "no usable static symbols or DWARF"),
+            (entries, elf(identifier=None, symbols="static"), "ELF has no GNU build ID"),
+            (((entries[0][0], elf(identifier=None)),), elf(symbols="static"), "without a runtime GNU build ID"),
+            (entries + (("different/lib/arm64-v8a/libsupplier.so", elf(identifier=b"other")),),
+             elf(symbols="static"), "build ID mismatch for different"),
+        ]:
+            with self.subTest(problem=problem):
+                self.write_bundle(*runtime)
+                vendor = self.vendor_sidecar((("arm64-v8a/libsupplier.so", payload),), "libsupplier.so")
+                with self.assertRaisesRegex(VERIFICATION_ERROR, problem):
+                    CHECK(self.bundle, set(), vendor)
+                self.assertFalse(vendor.output.exists())
+
+    def test_vendor_sidecar_cannot_replace_embedded_or_cover_missing_owned_libraries(self):
+        runtime = ("base/lib/arm64-v8a/libsupplier.so", elf())
+        static = elf(symbols="static")
+        vendor = self.vendor_sidecar((("arm64-v8a/libsupplier.so", static),), "libsupplier.so")
+        self.write_bundle(runtime, (f"{PREFIX}/arm64-v8a/libsupplier.so.sym", static))
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "overlap embedded metadata"):
+            CHECK(self.bundle, set(), vendor)
+        self.write_bundle(runtime)
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "owned libraries need embedded metadata"):
+            CHECK(self.bundle, {"libsupplier.so"}, vendor)
+        self.assertFalse(vendor.output.exists())
+
+    def test_vendor_cli_requires_all_four_options_and_a_receipt(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "--bundle", str(self.bundle),
+                                 "--vendor-sidecar", "vendor.zip"], text=True, capture_output=True, check=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("all vendor sidecar options and --report are required together", result.stderr)
 
 
 if __name__ == "__main__":

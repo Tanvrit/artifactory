@@ -7,14 +7,38 @@ inputs:
   require-libraries:
     description: Comma-separated native library basenames that must be covered for every ABI that ships them.
     default: ''
+  vendor-sidecar:
+    description: Optional supplier symbol ZIP path relative to the private caller's checked-out workspace.
+    default: ''
+  vendor-sidecar-sha256:
+    description: SHA-256 of the approved supplier ZIP. Required with vendor-sidecar.
+    default: ''
+  vendor-sidecar-libraries:
+    description: Comma-separated supplier library basenames. Require every packaged ABI to match the pinned ZIP.
+    default: ''
+outputs:
+  bundle-sha256:
+    description: SHA-256 of the exact signed Android App Bundle inspected.
+    value: ${{ steps.verify.outputs.bundle-sha256 }}
+  play-symbols-path:
+    description: Job-private combined Play ZIP, empty without a vendor sidecar. The caller removes it after use.
+    value: ${{ steps.verify.outputs.play-symbols-path }}
+  play-symbols-sha256:
+    description: SHA-256 of the exact combined ZIP. Empty without a vendor sidecar.
+    value: ${{ steps.verify.outputs.play-symbols-sha256 }}
 runs:
   using: composite
   steps:
     - name: Inspect native symbols in the signed App Bundle
+      id: verify
       shell: bash
       env:
         BUNDLE_DIR: ${{ inputs.bundle-dir }}
         REQUIRED_LIBRARIES: ${{ inputs.require-libraries }}
+        VENDOR_SIDECAR: ${{ inputs.vendor-sidecar }}
+        VENDOR_SIDECAR_SHA256: ${{ inputs.vendor-sidecar-sha256 }}
+        VENDOR_SIDECAR_LIBRARIES: ${{ inputs.vendor-sidecar-libraries }}
+        CALLER_PRIVATE: ${{ github.event.repository.private && 'true' || 'false' }}
         ACTION_DIR: ${{ github.action_path }}
       run: |
         set -euo pipefail
@@ -30,12 +54,42 @@ runs:
           exit 1
         fi
         custody=$(mktemp -d "$RUNNER_TEMP/android-symbols.XXXXXXXX")
-        trap 'rm -f "$custody/coverage.json"; rmdir "$custody"' EXIT
+        retain_combined=false
+        trap 'rm -f "$custody/coverage.json"; if ! $retain_combined; then rm -f "$custody/play-symbols.zip"; rmdir "$custody"; fi' EXIT
         options=(--bundle "$bundle" --report "$custody/coverage.json")
         if [[ -n "$REQUIRED_LIBRARIES" ]]; then
           IFS=, read -r -a required <<< "$REQUIRED_LIBRARIES"
           for library in "${required[@]}"; do
             options+=(--require-library "$library")
+          done
+        fi
+        if [[ -n "$VENDOR_SIDECAR$VENDOR_SIDECAR_SHA256$VENDOR_SIDECAR_LIBRARIES" ]]; then
+          if [[ "$CALLER_PRIVATE" != true || -z "$VENDOR_SIDECAR" || -z "$VENDOR_SIDECAR_SHA256" || -z "$VENDOR_SIDECAR_LIBRARIES" ]]; then
+            echo '::error::Supplier symbols require a private caller and all three vendor sidecar inputs.'
+            exit 1
+          fi
+          if [[ ! "$VENDOR_SIDECAR" =~ ^[a-zA-Z0-9._/-]+$ ]]; then
+            echo '::error::Supplier symbol ZIP must be a relative workspace path.'
+            exit 1
+          fi
+          vendor_path=$(python3 - "$VENDOR_SIDECAR" <<'PYTHON'
+        import os
+        from pathlib import Path
+        import sys
+
+        workspace = Path(os.environ['GITHUB_WORKSPACE']).resolve()
+        supplied = Path(sys.argv[1])
+        candidate = workspace / supplied
+        if (supplied.is_absolute() or '..' in supplied.parts or candidate.is_symlink() or
+                not candidate.resolve().is_relative_to(workspace) or not candidate.is_file()):
+            sys.exit('Supplier symbol ZIP must be a regular file inside the private workspace.')
+        print(candidate)
+        PYTHON
+          )
+          options+=(--vendor-sidecar "$vendor_path" --vendor-sidecar-sha256 "$VENDOR_SIDECAR_SHA256" --play-symbols-output "$custody/play-symbols.zip")
+          IFS=, read -r -a vendor_libraries <<< "$VENDOR_SIDECAR_LIBRARIES"
+          for library in "${vendor_libraries[@]}"; do
+            options+=(--vendor-sidecar-library "$library")
           done
         fi
         verification=0
@@ -45,17 +99,21 @@ runs:
           echo '::error::The Android native symbol verifier did not produce its coverage report.'
           exit 1
         fi
-        python3 - "$custody/coverage.json" <<'PYTHON'
+        python3 - "$custody/coverage.json" "$verification" <<'PYTHON'
         import json
         import os
         import sys
 
         with open(sys.argv[1]) as report:
             coverage = json.load(report)
+        vendor = coverage.get('vendorSidecar')
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
             print('\n### Android native debug symbols\n', file=summary)
             print(f"- Coverage: `{coverage['status']}` ({coverage['coveredLibraryCount']}/{coverage['nativeLibraryCount']} libraries)", file=summary)
             print(f"- Signed App Bundle SHA-256: `{coverage['bundleSha256']}`", file=summary)
+            if vendor:
+                print(f"- Embedded entries: {coverage['embeddedMetadataCount']}. Supplier entries: {vendor['inputEntryCount']}.", file=summary)
+                print(f"- Verified Play symbol ZIP SHA-256: `{vendor['playSymbolsSha256']}`", file=summary)
             for library in coverage['requiredLibrariesAbsent']:
                 print(f'- Required library `{library}` was absent from the bundle.', file=summary)
             missing = [record for record in coverage['libraries'] if record['symbols'] is None]
@@ -63,5 +121,14 @@ runs:
                 print('\n| Module | ABI | Library | ELF build ID |\n| --- | --- | --- | --- |', file=summary)
                 for record in missing:
                     print(f"| {record['module']} | {record['abi']} | `{record['library']}` | `{record['buildId'] or 'unavailable'}` |", file=summary)
+        if sys.argv[2] == '0':
+            from pathlib import Path
+
+            with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+                print(f"bundle-sha256={coverage['bundleSha256']}", file=output)
+                if vendor:
+                    print(f"play-symbols-path={Path(sys.argv[1]).with_name('play-symbols.zip')}", file=output)
+                    print(f"play-symbols-sha256={vendor['playSymbolsSha256']}", file=output)
         PYTHON
+        if [[ "$verification" -eq 0 && -f "$custody/play-symbols.zip" ]]; then retain_combined=true; fi
         exit "$verification"
