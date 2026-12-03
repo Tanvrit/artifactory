@@ -28,28 +28,14 @@ on:
 permissions:
   contents: read
 jobs:
-  native-symbol-metadata:
+  publication-guards:
     runs-on:
       group: tanvrit
       labels: [self-hosted, Linux, ARM64]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Check native symbol validation with synthetic Android bundles
-        run: python3 -B scripts/test-android-native-debug-symbols.py -v
-
-  publication-guards:
-    runs-on:
-      group: tanvrit
-      labels: [self-hosted, Linux, X64]
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # The ovh-x64 hosts ship python3 without ensurepip (no python3-venv), so
-      # `python3 -m venv` fails there. uv builds the venv without ensurepip and
-      # installs nothing on the host.
+      # uv installs test dependencies into the job's isolated environment.
       - name: Set up uv
         uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
         with:
@@ -114,6 +100,7 @@ jobs:
           "$RUNNER_TEMP/publication-guard-tests/bin/python" -B scripts/test-release-publication.py -v
           "$RUNNER_TEMP/publication-guard-tests/bin/python" -B scripts/test-android-verification-action.py -v
           "$RUNNER_TEMP/publication-guard-tests/bin/python" -B scripts/test-android-bundle-signatures.py -v
+          "$RUNNER_TEMP/publication-guard-tests/bin/python" -B scripts/test-android-native-debug-symbols.py -v
       - name: Remove isolated test dependencies
         if: always()
         shell: bash

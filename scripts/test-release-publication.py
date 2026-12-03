@@ -483,7 +483,7 @@ else:
         workflow = yaml.load((ROOT / ".github/workflows/selftest-release-publication.yml").read_text(),
                              Loader=yaml.BaseLoader)
         self.assertEqual("read", workflow["permissions"]["contents"])
-        self.assertEqual({"publication-guards", "native-symbol-metadata"}, set(workflow["jobs"]))
+        self.assertEqual({"publication-guards"}, set(workflow["jobs"]))
         steps = workflow["jobs"]["publication-guards"]["steps"]
         java = next(step for step in steps if step.get("uses", "").startswith("actions/setup-java@"))
         self.assertEqual("21", java["with"]["java-version"])
@@ -492,7 +492,7 @@ else:
         self.assertNotIn("if", fixture_step)
         self.assertIn("set -euo pipefail", fixture_step["run"])
         for script in ("test-release-publication.py", "test-android-verification-action.py",
-                       "test-android-bundle-signatures.py"):
+                       "test-android-bundle-signatures.py", "test-android-native-debug-symbols.py"):
             self.assertEqual(1, fixture_step["run"].count("scripts/" + script))
             for event in ("pull_request", "push"):
                 self.assertIn("scripts/" + script, workflow["on"][event]["paths"])
@@ -517,7 +517,7 @@ else:
                              Loader=yaml.BaseLoader)
         self.assertIn("pull_request", workflow["on"])
         job = workflow["jobs"]["publication-guards"]
-        self.assertEqual({"group": "tanvrit", "labels": ["self-hosted", "Linux", "X64"]}, job["runs-on"])
+        self.assertEqual({"group": "tanvrit", "labels": ["self-hosted", "Linux", "ARM64"]}, job["runs-on"])
         steps = job["steps"]
         fixture = next(step for step in steps if step.get("id") == "signature_metadata_fixture")
         self.assertEqual("true", fixture["continue-on-error"])
