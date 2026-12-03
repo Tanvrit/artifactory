@@ -1,0 +1,14 @@
+def releaseModule = System.getenv('ANDROID_RELEASE_SYMBOL_MODULE')
+
+gradle.beforeProject { project ->
+    if (project.path == ":${releaseModule}") {
+        project.pluginManager.withPlugin('com.android.application') {
+            project.extensions.getByName('androidComponents').finalizeDsl { android ->
+                def releaseNdk = android.buildTypes.getByName('release').ndk
+                if (releaseNdk.debugSymbolLevel == null || releaseNdk.debugSymbolLevel.equalsIgnoreCase('none')) {
+                    releaseNdk.debugSymbolLevel = 'SYMBOL_TABLE'
+                }
+            }
+        }
+    }
+}

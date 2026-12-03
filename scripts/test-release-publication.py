@@ -492,19 +492,32 @@ else:
         self.assertNotIn("if", fixture_step)
         self.assertIn("set -euo pipefail", fixture_step["run"])
         for script in ("test-release-publication.py", "test-android-verification-action.py",
-                       "test-android-bundle-signatures.py"):
+                       "test-android-bundle-signatures.py", "test-android-native-debug-symbols.py"):
             self.assertEqual(1, fixture_step["run"].count("scripts/" + script))
             for event in ("pull_request", "push"):
                 self.assertIn("scripts/" + script, workflow["on"][event]["paths"])
         for event in ("pull_request", "push"):
             self.assertIn(".github/actions/verify-android-signatures/**", workflow["on"][event]["paths"])
 
+    def test_native_symbols_are_configured_and_checked_on_the_signed_bundle(self):
+        plan = self.steps["Prepare Android SDK"]
+        self.assertEqual("${{ inputs.android_ndk_version }}", plan["with"]["ndk-version"])
+        build = self.steps["Build APK + AAB"]
+        self.assertIn('--init-script "$ANDROID_NATIVE_SYMBOLS_INIT_SCRIPT"', build["run"])
+        self.assertEqual("${{ inputs.gradle_module }}", build["env"]["ANDROID_RELEASE_SYMBOL_MODULE"])
+        names = list(self.steps)
+        symbols_name = "Verify native debug symbols in the signed release bundle"
+        self.assertLess(names.index("Verify APK + AAB release signatures"), names.index(symbols_name))
+        self.assertLess(names.index(symbols_name), names.index("Rename + checksum artifacts"))
+        self.assertNotIn("continue-on-error", self.steps[symbols_name])
+        self.assertEqual("${{ inputs.required_native_symbol_libraries }}", self.steps[symbols_name]["with"]["require-libraries"])
+
     def test_normal_pr_smoke_proves_failed_composite_output_and_preserves_original_outcome(self):
         workflow = yaml.load((ROOT / ".github/workflows/selftest-release-publication.yml").read_text(),
                              Loader=yaml.BaseLoader)
         self.assertIn("pull_request", workflow["on"])
         job = workflow["jobs"]["publication-guards"]
-        self.assertEqual({"group": "tanvrit", "labels": ["self-hosted", "Linux", "X64"]}, job["runs-on"])
+        self.assertEqual({"group": "tanvrit", "labels": ["self-hosted", "Linux", "ARM64"]}, job["runs-on"])
         steps = job["steps"]
         fixture = next(step for step in steps if step.get("id") == "signature_metadata_fixture")
         self.assertEqual("true", fixture["continue-on-error"])

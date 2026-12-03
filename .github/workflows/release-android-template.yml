@@ -57,7 +57,16 @@ on:
       gradle_module:
         type: string
         required: true
-        default: 'composeApp'
+      android_ndk_version:
+        description: 'Exact NDK revision for native release symbols; match any caller-specific NDK pin.'
+        type: string
+        required: false
+        default: '28.2.13676358'
+      required_native_symbol_libraries:
+        description: 'Comma-separated owned native library names that require matching debug symbols.'
+        type: string
+        required: false
+        default: ''
       application_id:
         description: 'Android application ID (e.g. com.tanvrit.friendly)'
         type: string
@@ -224,8 +233,11 @@ jobs:
       # macOS + Linux install locations, and write local.properties. Covers both
       # OSes because a caller's runner_labels override can route this to macOS.
       - name: Prepare Android SDK
+        id: android-sdk
         if: steps.guard.outputs.supported == 'true'
         uses: tanvrit/artifactory/.github/actions/android-sdk@main
+        with:
+          ndk-version: ${{ inputs.android_ndk_version }}
 
       - name: Validate explicit Play upload prerequisites
         if: steps.guard.outputs.supported == 'true' && inputs.upload_play_store
@@ -319,6 +331,8 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
           ANDROID_PROJECT_CACHE: ${{ steps.android-project-cache.outputs.path }}
+          ANDROID_RELEASE_SYMBOL_MODULE: ${{ inputs.gradle_module }}
+          ANDROID_NATIVE_SYMBOLS_INIT_SCRIPT: ${{ steps.android-sdk.outputs.symbols-init-script }}
         run: |
           set +x
           # --no-configuration-cache: AGP 9.x + Gradle 9.x trips a serialization
@@ -329,6 +343,7 @@ jobs:
                     -PappVersion=${{ inputs.version }} \
                     -Pkotlin.compiler.execution.strategy=in-process \
                     --project-cache-dir "$ANDROID_PROJECT_CACHE" \
+                    --init-script "$ANDROID_NATIVE_SYMBOLS_INIT_SCRIPT" \
                     --no-daemon --no-configuration-cache
 
       # The checkout above belongs to the caller. Download the shared verifier
@@ -362,6 +377,13 @@ jobs:
         if: always() && steps.guard.outputs.supported == 'true' && steps.signature_verify.outcome != 'skipped' && steps.signature_verify.outcome != ''
         shell: bash
         run: ':'
+
+      - name: Verify native debug symbols in the signed release bundle
+        if: steps.guard.outputs.supported == 'true'
+        uses: Tanvrit/artifactory/.github/actions/verify-android-native-debug-symbols@main
+        with:
+          bundle-dir: ${{ steps.guard.outputs.module_dir }}/build/outputs/bundle/release
+          require-libraries: ${{ inputs.required_native_symbol_libraries }}
 
       - name: Rename + checksum artifacts
         if: steps.guard.outputs.supported == 'true'

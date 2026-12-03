@@ -2,21 +2,14 @@
 
 Caller: `<platform>/.github/workflows/release-android.yml`
 Template: `tanvrit/artifactory/.github/workflows/release-android-template.yml`
-Runner: `ubuntu-latest`
+Runner: `tanvrit` self-hosted Linux X64 by default, or a caller-selected supported macOS host
 Output: `<product>-<version>-android.apk` + signed AAB (when signing secrets present)
 
-## Why GitHub-hosted ubuntu-latest (not self-hosted)
+## Release runner
 
-Self-hosted runners share Gradle home + Android SDK between runs. A corrupted
-transform cache from one Compose build can poison every subsequent build —
-historically a recurring flake source. GitHub-hosted runners build from a
-clean filesystem every time; ~3 min slower than a warm self-hosted runner,
-but eliminates a class of "works locally, fails in CI" issues.
-
-The PR-time CI gate (`ci-android.yml`, the renamed-from-`assemble_android.yml`)
-continues to use `[self-hosted, tanvrit]` for fast iteration on PR builds.
-Only release builds — the ones that actually ship to Play — go through
-GitHub-hosted.
+The shared workflow uses a private Gradle project cache and provisions the Android
+SDK on the selected host. See [runner policy](ci-runners.md) for native build-tool
+requirements and per-runner caches.
 
 ## Source-side requirements
 
@@ -39,6 +32,43 @@ The template's graceful-skip guard requires:
 3. **`android {}`** block declaring `namespace`, `compileSdk`, `defaultConfig`.
 
 If any is missing → exit 0 with skip notice.
+
+## Native crash symbols
+
+The shared signed-release workflow provisions the NDK at `android_ndk_version`
+and defaults its selected Android release module to `SYMBOL_TABLE`. An app can
+keep an explicit `FULL` setting. When an app pins a different NDK, pass that
+version to the workflow. `SYMBOL_TABLE` makes native function names available in
+Play without shipping the symbol table in the installed `.so` files. AGP adds
+the metadata to the AAB before signing. [Android native symbol documentation](https://developer.android.com/build/include-native-symbols)
+
+Standalone Android release workflows should set `ndk.debugSymbolLevel = "SYMBOL_TABLE"`
+in the app's release build type, provision that app's NDK, then call
+`verify-android-native-debug-symbols` after checking the AAB signature and before
+upload. Use the same release setting in Android projects which have no publishing
+workflow yet. Debug builds and iOS dSYMs are independent of the Android setting.
+
+The signed-bundle check matches each symbol file to the shipped library by name,
+ABI and ELF build ID. Apps with native code they build themselves should pass
+the native library names as `required_native_symbol_libraries` to the shared
+workflow, or `require-libraries` to the verifier action. The release fails if a
+required library has missing symbols or if supplied metadata is invalid. The
+run summary labels partial or zero coverage and ties it to the signed AAB digest.
+
+Run the qualification in this order through the fleet:
+
+1. Verify an owned native library, such as Tanvrit AI's Android Llama library,
+   in a credential-free build and in the next signed release. Require its coverage
+   in the signed lane that builds it.
+2. Inspect signed Jashva and Lekhita bundles. Record any already-stripped
+   dependencies by library, ABI and build ID. Obtain matching debug metadata from
+   the supplier or qualify a future dependency build that retains it. A release
+   with zero genuine symbol files can still show Google's warning.
+3. Repeat on every additional Android app when qualifying its signed release,
+   whether or not it has a Play Console record. After upload, check the Native
+   debug symbols entry for that version in App Bundle Explorer. Keep any exact
+   supplier symbol archive with the release it matches. Backfill a published
+   build only when the debug metadata matches that build's shipped ELF IDs.
 
 ## Minimal Android scaffold
 
@@ -78,7 +108,10 @@ android {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }
     }
     buildTypes {
-        getByName("release") { isMinifyEnabled = false }
+        getByName("release") {
+            isMinifyEnabled = false
+            ndk.debugSymbolLevel = "SYMBOL_TABLE"
+        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

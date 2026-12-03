@@ -1,0 +1,222 @@
+"""Synthetic ZIP and ELF tests. Never contacts Play or changes release artifacts."""
+
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import warnings
+from zipfile import ZIP_DEFLATED, ZipFile
+import zlib
+
+
+SCRIPT = Path(__file__).with_name("verify-android-native-debug-symbols.py").resolve()
+VERIFIER = runpy.run_path(SCRIPT)
+PREFIX = VERIFIER["METADATA_PATH"]
+CHECK = VERIFIER["verify_bundle"]
+VERIFICATION_ERROR = VERIFIER["VerificationError"]
+BUILD_ID = bytes.fromhex("0123456789abcdef1122334455667788")
+
+
+def elf(abi="arm64-v8a", identifier=BUILD_ID, symbols=None, dwarf=False, compressed=False):
+    elf_class, machine = VERIFIER["ABI_ELF"][abi]
+    is_64_bit = elf_class == 2
+    ident = b"\x7fELF" + bytes((elf_class, 1, 1)) + b"\0" * 9
+    header = struct.Struct("<HHIQQQIHHHHHH" if is_64_bit else "<HHIIIIIHHHHHH")
+    section = struct.Struct("<IIQQQQIIQQ" if is_64_bit else "<IIIIIIIIII")
+    symbol = struct.Struct("<IBBHQQ" if is_64_bit else "<IIIBBH")
+    header_size = len(ident) + header.size
+    definitions = [
+        (b"", 0, 0, b"", 0, 0),
+        (b".text", 1, 6, b"\x00" * 16, 0, 0),
+    ]
+    if identifier is not None:
+        note = struct.pack("<III", 4, len(identifier), 3) + b"GNU\0" + identifier
+        note += b"\0" * ((-len(note)) % 4)
+        definitions.append((b".note.gnu.build-id", 7, 2, note, 0, 0))
+    if symbols:
+        string_index = len(definitions)
+        definitions.append((b".strtab", 3, 0, b"\0work\0", 0, 0))
+        entry = (1, 0x12, 0, 1, 0, 16) if is_64_bit else (1, 0, 16, 0x12, 0, 1)
+        if symbols == "undefined":
+            entry = (1, 0x12, 0, 0, 0, 16) if is_64_bit else (1, 0, 16, 0x12, 0, 0)
+        if symbols == "dynamic":
+            name, kind = b".dynsym", 11
+        else:
+            name, kind = b".symtab", 2
+        definitions.append((name, kind, 0, b"\0" * symbol.size + symbol.pack(*entry), string_index, symbol.size))
+    if dwarf:
+        unit = struct.pack("<HBBI", 5, 1, 8 if is_64_bit else 4, 0) + b"\x01\0"
+        info = struct.pack("<I", len(unit)) + unit
+        if compressed:
+            packing = struct.pack("<IIQQ", 1, 0, len(info), 1) if is_64_bit else struct.pack("<III", 1, len(info), 1)
+            info = packing + zlib.compress(info)
+        definitions.append((b".debug_info", 1, 0x800 if compressed else 0, info, 0, 0))
+        definitions.append((b".debug_abbrev", 1, 0, b"\x01\x11\x00\x00\x00\x00", 0, 0))
+    name_offsets = {}
+    names = b""
+    for name, *_ in definitions + [(b".shstrtab",)]:
+        name_offsets[name] = len(names)
+        names += name + b"\0"
+    definitions.append((b".shstrtab", 3, 0, names, 0, 0))
+    contents = bytearray()
+    sections = bytearray()
+    for name, kind, flags, data, link, entry_size in definitions:
+        start = header_size + len(contents) if name else 0
+        contents.extend(data)
+        sections.extend(section.pack(name_offsets[name], kind, flags, 0, start, len(data), link, 0, 1, entry_size))
+    encoded = header.pack(3, machine, 1, 0, 0, header_size + len(contents), 0, header_size,
+                          0, 0, section.size, len(definitions), len(definitions) - 1)
+    return ident + encoded + contents + sections
+
+
+def elf_with_program_note():
+    """ELF64 shared libraries may ship without a section header table."""
+    ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+    note = struct.pack("<III", 4, len(BUILD_ID), 3) + b"GNU\0" + BUILD_ID
+    header = struct.pack("<HHIQQQIHHHHHH", 3, 183, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+    program = struct.pack("<IIQQQQQQ", 4, 4, 120, 0, 0, len(note), len(note), 4)
+    return ident + header + program + note
+
+
+class NativeDebugMetadataTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.bundle = Path(self.directory.name) / "test.aab"
+
+    def write_bundle(self, *entries):
+        with ZipFile(self.bundle, "w", compression=ZIP_DEFLATED) as archive:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                for name, contents in entries:
+                    archive.writestr(name, contents)
+
+    def test_java_only_bundle_needs_no_symbols(self):
+        self.write_bundle(("base/dex/classes.dex", b"native-free"))
+        report = CHECK(self.bundle, set())
+        self.assertEqual(report["status"], "no-native-code")
+        self.assertEqual(report["bundleSha256"], hashlib.sha256(self.bundle.read_bytes()).hexdigest())
+
+    def test_associates_static_symbols_for_all_four_abis(self):
+        entries = []
+        for abi in VERIFIER["ABI_ELF"]:
+            entries.extend(((f"base/lib/{abi}/libtest.so", elf(abi)),
+                            (f"{PREFIX}/{abi}/libtest.so.sym", elf(abi, symbols="static"))))
+        self.write_bundle(*entries)
+        report = CHECK(self.bundle, {"libtest.so"})
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["coveredLibraryCount"], 4)
+        self.assertFalse(report["requiredLibrariesWithoutSymbols"])
+        self.assertTrue(all(item["symbols"]["staticSymbols"] for item in report["libraries"]))
+
+    def test_dwarf_can_cover_runtime_without_a_section_table(self):
+        self.write_bundle(("feature/lib/arm64-v8a/libtest.so", elf_with_program_note()),
+                          (f"{PREFIX}/arm64-v8a/libtest.so.dbg", elf(dwarf=True, compressed=True)))
+        report = CHECK(self.bundle, set())
+        self.assertEqual(report["status"], "complete")
+        self.assertTrue(report["libraries"][0]["symbols"]["dwarf"])
+        self.assertFalse(report["libraries"][0]["symbols"]["staticSymbols"])
+
+    def test_partial_coverage_is_reported_without_guessing_native_ownership(self):
+        self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()),
+                          ("feature/lib/arm64-v8a/libunknown.so", elf()),
+                          (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols="static")))
+        report = CHECK(self.bundle, set())
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["missingLibraryCount"], 1)
+        self.assertIsNone(report["libraries"][1]["symbols"])
+        self.assertFalse(report["libraries"][1]["required"])
+
+    def test_required_library_is_gated_per_abi_and_for_absent_names(self):
+        self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()),
+                          ("base/lib/x86_64/libtest.so", elf("x86_64")),
+                          (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols="static")))
+        receipt = self.bundle.with_name("report.json")
+        process = subprocess.run([sys.executable, str(SCRIPT), "--bundle", str(self.bundle),
+                                  "--require-library", "libtest.so", "--require-library", "libabsent.so",
+                                  "--report", str(receipt)], text=True, capture_output=True, check=False)
+        self.assertEqual(process.returncode, 1)
+        report = json.loads(receipt.read_text())
+        self.assertEqual(report["requiredLibrariesAbsent"], ["libabsent.so"])
+        self.assertEqual(report["requiredLibrariesWithoutSymbols"], ["base/x86_64/libtest.so"])
+
+    def test_all_missing_is_success_only_as_report_mode(self):
+        self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()))
+        process = subprocess.run([sys.executable, str(SCRIPT), "--bundle", str(self.bundle)],
+                                 text=True, capture_output=True, check=False)
+        self.assertEqual(process.returncode, 0)
+        self.assertIn("symbols-missing (0/1", process.stdout)
+        self.assertIn("may still trigger", process.stderr)
+
+    def test_rejects_copied_stripped_libraries_and_non_symbol_tables(self):
+        for kind in (None, "dynamic", "undefined"):
+            with self.subTest(symbols=kind):
+                self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()),
+                                  (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols=kind)))
+                with self.assertRaisesRegex(VERIFICATION_ERROR, "no usable static symbols or DWARF"):
+                    CHECK(self.bundle, set())
+
+    def test_rejects_wrong_build_id_or_abi(self):
+        for contents, problem in ((elf(identifier=b"other", symbols="static"), "build ID mismatch"),
+                                  (elf("x86_64", symbols="static"), "does not match the Android ABI")):
+            with self.subTest(problem=problem):
+                self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()),
+                                  (f"{PREFIX}/arm64-v8a/libtest.so.sym", contents))
+                with self.assertRaisesRegex(VERIFICATION_ERROR, problem):
+                    CHECK(self.bundle, set())
+
+    def test_reports_uncovered_runtime_without_a_build_id_and_rejects_any_attachment(self):
+        library = ("base/lib/arm64-v8a/libtest.so", elf(identifier=None))
+        self.write_bundle(library)
+        report = CHECK(self.bundle, {"libtest.so"})
+        self.assertEqual(report["status"], "symbols-missing")
+        self.assertIsNone(report["libraries"][0]["buildId"])
+        self.assertEqual(report["requiredLibrariesWithoutSymbols"], ["base/arm64-v8a/libtest.so"])
+
+        self.write_bundle(library, (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols="static")))
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "without a runtime GNU build ID"):
+            CHECK(self.bundle, set())
+        self.write_bundle((library[0], elf()),
+                          (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(identifier=None, symbols="static")))
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "metadata ELF has no GNU build ID"):
+            CHECK(self.bundle, set())
+
+    def test_rejects_runtime_library_with_invalid_build_id(self):
+        for identifier in (b"", b"\0" * 16):
+            with self.subTest(build_id=identifier):
+                self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf(identifier=identifier)))
+                with self.assertRaisesRegex(VERIFICATION_ERROR, "build ID is invalid"):
+                    CHECK(self.bundle, set())
+
+    def test_rejects_mismatched_symbols_when_two_modules_package_the_same_name(self):
+        self.write_bundle(("base/lib/arm64-v8a/libtest.so", elf()),
+                          ("feature/lib/arm64-v8a/libtest.so", elf(identifier=b"other")),
+                          (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols="static")))
+        with self.assertRaisesRegex(VERIFICATION_ERROR, "build ID mismatch for feature"):
+            CHECK(self.bundle, set())
+
+    def test_rejects_orphan_duplicate_and_unsafe_entries(self):
+        library = ("base/lib/arm64-v8a/libtest.so", elf())
+        symbol = (f"{PREFIX}/arm64-v8a/libtest.so.sym", elf(symbols="static"))
+        cases = [
+            ((symbol,), "orphaned"),
+            ((library, library), "duplicate Android native library"),
+            ((library, symbol, symbol), "duplicate native debug metadata"),
+            ((library, symbol, (f"{PREFIX}/arm64-v8a/libtest.so.dbg", elf(dwarf=True))), "duplicate native debug metadata"),
+            ((("base/lib/strange/libtest.so", elf()),), "unrecognized Android native library"),
+            ((library, (f"{PREFIX}/../arm64-v8a/libtest.so.sym", elf())), "unrecognized Android native debug metadata"),
+        ]
+        for entries, problem in cases:
+            with self.subTest(problem=problem):
+                self.write_bundle(*entries)
+                with self.assertRaisesRegex(VERIFICATION_ERROR, problem):
+                    CHECK(self.bundle, set())
+
+
+if __name__ == "__main__":
+    unittest.main()
