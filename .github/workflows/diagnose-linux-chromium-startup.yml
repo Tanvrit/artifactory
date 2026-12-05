@@ -18,6 +18,8 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Clean workspace after job
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: chromium-startup-probe-source
