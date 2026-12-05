@@ -47,6 +47,11 @@ on:
         type: string
         required: false
         default: ':composeApp:wasmJsBrowserDistribution'
+      binaryen_cores:
+        description: 'Binaryen optimizer worker count. Zero keeps the optimizer default.'
+        type: number
+        required: false
+        default: 0
       gradle_module:
         type: string
         required: false
@@ -245,16 +250,25 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
+          TANVRIT_BINARYEN_CORES: ${{ inputs.binaryen_cores }}
         # --no-configuration-cache: Kotlin/Wasm + Gradle 9.x + CMP 1.11.0 hits
         # "Failed to query the value of task ':kotlinWasmNpmInstall' property
         # 'packageJsonFiles'" when configuration cache is on. Disabling per-build
         # so every consumer of this template builds clean; the local deploy.sh
         # already passes --no-daemon for the same reason.
-        run: >-
-          ./gradlew ${{ inputs.gradle_task }} --no-parallel --max-workers=1
-          -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.native.parallelism=1
-          "-Dorg.gradle.jvmargs=-Xmx8g -Dfile.encoding=UTF-8"
-          --no-daemon --no-configuration-cache
+        run: |
+          if [[ ! "$TANVRIT_BINARYEN_CORES" =~ ^(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::binaryen_cores must be a nonnegative whole number."
+            exit 1
+          fi
+          if [[ "$TANVRIT_BINARYEN_CORES" != 0 ]]; then
+            export BINARYEN_CORES="$TANVRIT_BINARYEN_CORES"
+          fi
+
+          ./gradlew ${{ inputs.gradle_task }} --no-parallel --max-workers=1 \
+            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.native.parallelism=1 \
+            "-Dorg.gradle.jvmargs=-Xmx8g -Dfile.encoding=UTF-8" \
+            --no-daemon --no-configuration-cache
 
       - name: Build landing site
         if: steps.guard.outputs.supported == 'true' && inputs.landing_build_dir != ''
