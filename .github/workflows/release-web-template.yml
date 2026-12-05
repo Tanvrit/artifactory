@@ -47,6 +47,11 @@ on:
         type: string
         required: false
         default: ':composeApp:wasmJsBrowserDistribution'
+      gradle_prepare_tasks:
+        description: 'Optional Gradle tasks and flags to run in a separate invocation before packaging Wasm.'
+        type: string
+        required: false
+        default: ''
       binaryen_cores:
         description: 'Binaryen optimizer worker count. Zero keeps the optimizer default.'
         type: number
@@ -251,6 +256,7 @@ jobs:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GH_PACKAGES_TOKEN || secrets.GITHUB_TOKEN }}
           TANVRIT_BINARYEN_CORES: ${{ inputs.binaryen_cores }}
+          TANVRIT_GRADLE_PREPARE_TASKS: ${{ inputs.gradle_prepare_tasks }}
         # --no-configuration-cache: Kotlin/Wasm + Gradle 9.x + CMP 1.11.0 hits
         # "Failed to query the value of task ':kotlinWasmNpmInstall' property
         # 'packageJsonFiles'" when configuration cache is on. Disabling per-build
@@ -265,10 +271,21 @@ jobs:
             export BINARYEN_CORES="$TANVRIT_BINARYEN_CORES"
           fi
 
-          ./gradlew ${{ inputs.gradle_task }} --no-parallel --max-workers=1 \
-            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.native.parallelism=1 \
-            "-Dorg.gradle.jvmargs=-Xmx8g -Dfile.encoding=UTF-8" \
+          gradle_options=(
+            --no-parallel --max-workers=1
+            -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.native.parallelism=1
+            "-Dorg.gradle.jvmargs=-Xmx8g -Dfile.encoding=UTF-8"
             --no-daemon --no-configuration-cache
+          )
+          if [[ -n "$TANVRIT_GRADLE_PREPARE_TASKS" ]]; then
+            if [[ "$TANVRIT_GRADLE_PREPARE_TASKS" == *$'\n'* || "$TANVRIT_GRADLE_PREPARE_TASKS" == *$'\r'* ]]; then
+              echo "::error::gradle_prepare_tasks must be on one line."
+              exit 1
+            fi
+            read -r -a prepare_tasks <<< "$TANVRIT_GRADLE_PREPARE_TASKS"
+            ./gradlew "${prepare_tasks[@]}" "${gradle_options[@]}"
+          fi
+          ./gradlew ${{ inputs.gradle_task }} "${gradle_options[@]}"
 
       - name: Build landing site
         if: steps.guard.outputs.supported == 'true' && inputs.landing_build_dir != ''
