@@ -1,0 +1,7 @@
+name: Clean self-hosted runner workspace
+description: Empty the job checkout after artifacts and other post actions finish.
+runs:
+  using: node24
+  main: register.cjs
+  post: cleanup.cjs
+  post-if: always()

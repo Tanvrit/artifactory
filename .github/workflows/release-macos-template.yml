@@ -195,6 +195,8 @@ jobs:
     env:
       TANVRIT_TELEMETRY_API_RELAY_ENABLED: ${{ inputs.telemetry_api_relay_enabled }}
     steps:
+      - name: Register post-job workspace cleanup
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Prepare macOS CI tools
         if: runner.os == 'macOS'
         uses: tanvrit/artifactory/.github/actions/macos-ci-tools@main

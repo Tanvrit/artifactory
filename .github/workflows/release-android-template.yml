@@ -190,6 +190,8 @@ jobs:
     # is generous headroom that still bounds a hang.
     timeout-minutes: 90
     steps:
+      - name: Register post-job workspace cleanup
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Prepare macOS CI tools
         if: runner.os == 'macOS'
         uses: tanvrit/artifactory/.github/actions/macos-ci-tools@main
