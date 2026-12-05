@@ -39,9 +39,14 @@ function cleanWorkspace(env, registeredPath) {
   }
 }
 
-if (require.main === module && process.env.STATE_cleanupWorkspace) {
+const isRunnerHook = process.argv[2] === '--runner-hook';
+if (require.main === module && (isRunnerHook || process.env.RUNNER_ENVIRONMENT === 'self-hosted')) {
   try {
-    cleanWorkspace(process.env, process.env.STATE_cleanupWorkspace);
+    const registeredPath = isRunnerHook
+      ? workspacePath(process.env)
+      : process.env.STATE_cleanupWorkspace;
+    if (!registeredPath) throw new Error('No registered workspace');
+    cleanWorkspace(process.env, registeredPath);
     console.log('Runner repository workspace is empty.');
   } catch (error) {
     console.error(`Runner workspace cleanup failed: ${error.message}`);

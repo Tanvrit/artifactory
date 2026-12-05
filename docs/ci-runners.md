@@ -113,7 +113,22 @@ finish before the job workspace is emptied. The post step runs on success and
 failure and is attempted on cancellation. The runner handles its own temporary
 folder. Persistent Gradle, npm and tool caches outside the workspace are retained.
 
-Register the same action first in standalone self-hosted jobs. For runners that
-must enforce cleanup even for workflows that do not opt in, use a runner-level
-job completion hook during runner provisioning. Forced host termination can
-interrupt cleanup, so those hosts also need recovery before accepting new jobs.
+Register the same action first in standalone self-hosted jobs.
+
+For coverage across every job on a self-hosted runner, copy `cleanup.cjs` and
+the appropriate `runner-completed.sh` (Linux and macOS) or
+`runner-completed.ps1` (Windows) from
+[`.github/actions/workspace-cleanup`](../.github/actions/workspace-cleanup) into
+a `workspace-cleanup` directory directly under each runner installation.
+Use files from a reviewed commit, keep the hook outside `_work`, and make the
+shell wrapper executable. The wrappers use Node 24 from the runner installation.
+
+In the runner installation's `.env`, set
+`ACTIONS_RUNNER_HOOK_JOB_COMPLETED` to the wrapper's absolute path. If a hook
+already exists, invoke the wrapper from it after existing cleanup. Restart the
+runner service while idle so it reads the new setting. Verify with a successful
+job and a deliberately failing test job on that runner, checking that their
+workspaces are empty after completion. Forced host termination can stop either
+cleanup method before it runs.
+
+See [GitHub's runner job hook documentation](https://docs.github.com/actions/how-tos/manage-runners/self-hosted-runners/run-scripts).

@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -40,4 +41,15 @@ test('refuses a path outside the job checkout, mismatched job state or a swapped
     assert.throws(() => cleanWorkspace(environment, workspace), /replaced/);
   }
   assert.equal(fs.readFileSync(path.join(sibling, 'keep'), 'utf8'), 'preserve');
+});
+
+test('runner completion hook empties the checkout without action state', t => {
+  const { workspace, environment } = fixture(t);
+  fs.writeFileSync(path.join(workspace, 'build-output'), 'remove');
+  const result = spawnSync(process.execPath, [path.join(__dirname, 'cleanup.cjs'), '--runner-hook'], {
+    env: { ...process.env, ...environment, STATE_cleanupWorkspace: '' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(fs.readdirSync(workspace), []);
 });
