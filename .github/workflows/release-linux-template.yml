@@ -114,6 +114,8 @@ jobs:
     env:
       TANVRIT_TELEMETRY_API_RELAY_ENABLED: ${{ inputs.telemetry_api_relay_enabled }}
     steps:
+      - name: Register post-job workspace cleanup
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       # Per-runner, persistent GRADLE_USER_HOME (2026-09-24). Concurrent Gradle
       # builds sharing one home corrupt each other's artifact-transform cache
       # (FileNotFoundException on jars Gradle itself just produced, measured on

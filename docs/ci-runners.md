@@ -103,3 +103,17 @@ and reload each LaunchAgent only after its current `Runner.Worker` has exited.
 Do not interrupt a build or publication to restart the service. Verify an AWT
 display probe from a runner job after reloading, then retry failed UI test jobs.
 Do not set tests headless or skip Compose tests to work around this host issue.
+
+## Workspace cleanup
+
+Shared release jobs register `tanvrit/artifactory/.github/actions/workspace-cleanup@main`
+as their first step. GitHub runs the action's post step in reverse order of
+registration, so artifact upload, checkout cleanup and cache post actions can
+finish before the job workspace is emptied. The post step runs on success and
+failure and is attempted on cancellation. The runner handles its own temporary
+folder. Persistent Gradle, npm and tool caches outside the workspace are retained.
+
+Register the same action first in standalone self-hosted jobs. For runners that
+must enforce cleanup even for workflows that do not opt in, use a runner-level
+job completion hook during runner provisioning. Forced host termination can
+interrupt cleanup, so those hosts also need recovery before accepting new jobs.

@@ -157,6 +157,8 @@ jobs:
     # worst real run by ~40 min.
     timeout-minutes: 90
     steps:
+      - name: Register post-job workspace cleanup
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Prepare macOS CI tools
         if: runner.os == 'macOS'
         uses: tanvrit/artifactory/.github/actions/macos-ci-tools@main
