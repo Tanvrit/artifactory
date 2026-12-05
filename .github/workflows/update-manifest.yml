@@ -55,6 +55,8 @@ jobs:
     # "in progress" for a day. The real work is well under two minutes.
     timeout-minutes: 15
     steps:
+      - name: Clean workspace after job
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -271,6 +273,8 @@ jobs:
       labels: [self-hosted, Linux, ARM64]
     timeout-minutes: 60
     steps:
+      - name: Clean workspace after job
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1

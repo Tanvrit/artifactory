@@ -59,6 +59,8 @@ jobs:
       INKSCAPE_APPIMAGE_SHA256: 'd217fe05c92faaed5c3af46856b6299c98933dc722819cb5bc2ca052c5522166'
 
     steps:
+      - name: Clean workspace after job
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

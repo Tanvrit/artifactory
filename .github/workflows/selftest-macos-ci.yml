@@ -19,6 +19,8 @@ jobs:
       labels: [self-hosted, Linux, ARM64]
     timeout-minutes: 10
     steps:
+      - name: Clean workspace after job
+        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
       - name: Verify actual Linux ARM64 host
         run: |
           test "$(uname -s)" = Linux
