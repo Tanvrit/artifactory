@@ -115,3 +115,26 @@ test('MeritDay publishes the two ARM64 formats independently with immutable vers
     assert.equal(entry.available, true);
   }
 });
+
+test('both edge implementations recognize MeritDay ARM64 installer shortcuts', async () => {
+  const moduleUrl = file => require('node:url').pathToFileURL(resolve(root, file)).href;
+  const worker = (await import(moduleUrl('worker/src/index.js'))).default;
+  const pages = await import(moduleUrl('functions/[product]/[version]/[platform].js'));
+  for (const [platform, extension] of [['linux-arm64', 'deb'], ['linux-arm64-app', 'AppImage']]) {
+    const version = '1.0.1';
+    const filename = `school-${version}-linux-arm64.${extension}`;
+    const r2Url = `https://dl.tanvrit.com/releases/school/${version}/${filename}`;
+    const githubUrl = `https://github.com/Tanvrit/artifactory/releases/download/school-v${version}/${filename}`;
+    const env = { ARTIFACTS: { async get(key) {
+      assert.equal(key, `manifests/school/${version}.json`);
+      return { async json() { return { platforms: { [platform]: { available: true, r2_url: r2Url, direct_url: githubUrl } } }; } };
+    } } };
+    const request = new Request(`https://artifacts.tanvrit.com/school/${version}/${platform}`);
+    const workerResponse = await worker.fetch(request, env, {});
+    assert.equal(workerResponse.status, 302);
+    assert.equal(workerResponse.headers.get('location'), r2Url);
+    const pagesResponse = await pages.onRequest({ request, env, params: { product: 'school', version, platform } });
+    assert.equal(pagesResponse.status, 302);
+    assert.equal(pagesResponse.headers.get('location'), githubUrl);
+  }
+});

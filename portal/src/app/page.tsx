@@ -129,7 +129,7 @@ function ProductCard({ slug, name, tagline, color, iconUrl, manifest }: ProductC
     }
   }
 
-  const displayName = manifest?.display_name || name;
+  const displayName = slug === 'school' ? name : manifest?.display_name || name;
   const displayTagline = manifest?.tagline || tagline;
   const version = manifest?.version ?? '—';
   const releasedAt = manifest?.released_at ? formatDate(manifest.released_at) : null;
