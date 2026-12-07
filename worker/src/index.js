@@ -47,6 +47,8 @@ const PLATFORM_FILE_MAP = {
   'linux-x64-rpm':   { ext: 'rpm', label: 'Linux (RPM)' },
   'linux-x64-app': { ext: 'AppImage', label: 'Linux (AppImage)' },
   'linux-x64-appimage': { ext: 'AppImage', label: 'Linux (AppImage)' },
+  'linux-arm64':        { ext: 'deb', label: 'Linux ARM64 (DEB)' },
+  'linux-arm64-app':    { ext: 'AppImage', label: 'Linux ARM64 (AppImage)' },
 };
 
 const PORTAL_ORIGIN = 'https://tanvrit-artifacts-portal.pages.dev';

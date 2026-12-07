@@ -36,7 +36,7 @@ export const PRODUCTS = [
   },
   {
     slug: 'school',
-    name: 'School',
+    name: 'MeritDay',
     tagline: 'Education Management for Bharat',
     color: '#0891B2',
     iconUrl: '/icons/school.svg',
@@ -71,9 +71,12 @@ export const PLATFORM_META: Record<string, { label: string; sublabel: string; ic
   'macos-x64':          { label: 'macOS',   sublabel: 'Intel',         icon: '' },
   'macos-universal':    { label: 'macOS',   sublabel: 'Universal',     icon: '' },
   'windows-x64':        { label: 'Windows', sublabel: 'x64',           icon: '' },
-  'linux-x64':          { label: 'Linux',   sublabel: 'DEB',           icon: '' },
+  'linux-x64':          { label: 'Linux',   sublabel: 'x64 DEB',           icon: '' },
   'linux-x64-rpm':      { label: 'Linux',   sublabel: 'RPM',           icon: '' },
+  'linux-x64-app':      { label: 'Linux',   sublabel: 'x64 AppImage',  icon: '' },
   'linux-x64-appimage': { label: 'Linux',   sublabel: 'AppImage',      icon: '' },
+  'linux-arm64':        { label: 'Linux',   sublabel: 'ARM64 DEB',    icon: '' },
+  'linux-arm64-app':    { label: 'Linux',   sublabel: 'ARM64 AppImage', icon: '' },
   'android':            { label: 'Android', sublabel: 'APK',           icon: '' },
   'web':                { label: 'Web App', sublabel: 'Open in browser', icon: '' },
 };
@@ -86,7 +89,10 @@ export const PLATFORM_DISPLAY_ORDER = [
   'windows-x64',
   'linux-x64',
   'linux-x64-rpm',
+  'linux-x64-app',
   'linux-x64-appimage',
+  'linux-arm64',
+  'linux-arm64-app',
   'android',
   'web',
 ];
