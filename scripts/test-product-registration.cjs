@@ -9,25 +9,31 @@ const vm = require('node:vm');
 const { EventEmitter } = require('node:events');
 
 const root = resolve(__dirname, '..');
-function loadGeneratorWithNoArtifacts() {
+function loadGenerator(assets = {}) {
   const source = readFileSync(resolve(__dirname, 'update-manifest.js'), 'utf8');
-  const missing = (_url, _options, callback) => {
+  const lookup = (url, options, callback) => {
+    const filename = url.split('/').pop();
+    const checksum = filename.endsWith('.sha256');
+    const asset = assets[checksum ? filename.slice(0, -7) : filename];
     const request = new EventEmitter();
     request.end = () => {};
     request.destroy = () => {};
     queueMicrotask(() => {
       const response = new EventEmitter();
-      response.statusCode = 404;
-      response.headers = {};
+      response.statusCode = asset ? 200 : 404;
+      response.headers = asset ? { 'content-length': String(asset.size) } : {};
       response.resume = () => {};
       callback(response);
-      queueMicrotask(() => response.emit('end'));
+      queueMicrotask(() => {
+        if (asset && checksum && options.method !== 'HEAD') response.emit('data', asset.sha256);
+        response.emit('end');
+      });
     });
     return request;
   };
   const module = { exports: {} };
   function localRequire(name) {
-    if (name === 'https') return { get: missing, request: missing };
+    if (name === 'https') return { get: lookup, request: lookup };
     return require(name);
   }
   localRequire.main = {};
@@ -47,7 +53,7 @@ for (const file of ['worker/src/index.js', 'functions/_shared/constants.js', 'fu
 }
 
 test('Jashva generator uses actual brand and app web target without claiming unavailable installers', async () => {
-  const { PRODUCT_META, PLATFORM_CONFIGS, PLATFORM_EXT, buildManifest } = loadGeneratorWithNoArtifacts();
+  const { PRODUCT_META, PLATFORM_CONFIGS, PLATFORM_EXT, buildManifest } = loadGenerator();
   assert.equal(PRODUCT_META.jashva.display_name, 'Jashva');
   assert.deepEqual([...PLATFORM_CONFIGS.jashva], [...PLATFORM_CONFIGS.wedding]);
   const manifest = await buildManifest('jashva', '1.0.0', 12345, '2026-11-14T00:00:00Z', '', '', false);
@@ -80,4 +86,32 @@ test('Jashva missing manifest is an API 404 rather than a portal page', async ()
   assert.equal(response.status, 404);
   assert.match(response.headers.get('content-type'), /application\/json/);
   assert.deepEqual(keys, ['manifests/jashva/latest.json']);
+});
+
+
+test('MeritDay publishes the two ARM64 formats independently with immutable versioned URLs', async () => {
+  const files = {
+    'school-1.0.1-linux-arm64.deb': { size: 96, sha256: 'a'.repeat(64) },
+    'school-1.0.1-linux-arm64.AppImage': { size: 110, sha256: 'b'.repeat(64) },
+    'school-1.0.1-linux-x64.AppImage': { size: 100, sha256: 'c'.repeat(64) },
+  };
+  const { PLATFORM_CONFIGS, buildManifest } = loadGenerator(files);
+  const version = '1.0.1';
+  const manifest = await buildManifest('school', version, 10001, '2026-12-07T00:00:00Z', '', '', false);
+  assert.equal(manifest.display_name, 'MeritDay');
+  assert.equal(manifest.platforms.web.url, 'https://meritday.com/app/');
+  assert.ok(!PLATFORM_CONFIGS.jashva.includes('linux-arm64'));
+  assert.equal(manifest.platforms['linux-x64'].available, false);
+  assert.equal(manifest.platforms['linux-x64-app'].sha256, files['school-1.0.1-linux-x64.AppImage'].sha256);
+  for (const [key, extension] of [['linux-arm64', 'deb'], ['linux-arm64-app', 'AppImage']]) {
+    const filename = `school-${version}-linux-arm64.${extension}`;
+    const entry = manifest.platforms[key];
+    assert.equal(entry.url, `https://dl.tanvrit.com/releases/school/${version}/${filename}`);
+    assert.equal(entry.r2_url, entry.url);
+    assert.ok(entry.direct_url.endsWith(`/school-v${version}/${filename}`));
+    assert.equal(entry.sha256, files[filename].sha256);
+    assert.equal(entry.size_bytes, files[filename].size);
+    assert.equal(entry.format, extension);
+    assert.equal(entry.available, true);
+  }
 });

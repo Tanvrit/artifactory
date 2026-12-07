@@ -59,7 +59,7 @@ const PRODUCT_META = {
   'mandee-business': { display_name: 'Mandee',           tagline: 'Business Management, Simplified',  min_version_bump: 'minor' },
   swyft:             { display_name: 'Swyft',            tagline: 'Logistics for Bharat',             min_version_bump: 'minor' },
   'bharat-bandhu':   { display_name: 'Bharat Bandhu',    tagline: 'Communities for Bharat',           min_version_bump: 'patch' },
-  school:            { display_name: 'School',           tagline: 'Education Management for Bharat',  min_version_bump: 'minor' },
+  school:            { display_name: 'MeritDay',           tagline: 'Education Management for Bharat',  min_version_bump: 'minor' },
   jashva:            { display_name: 'Jashva',           tagline: 'Gather your people',                min_version_bump: 'minor' },
   wedding:           { display_name: 'Wedding',          tagline: 'Weddings, Made Magical',           min_version_bump: 'minor' },
   control:           { display_name: 'Control',          tagline: 'Mission Control for Tanvrit',      min_version_bump: 'patch' },
@@ -95,7 +95,7 @@ const PLATFORM_CONFIGS = {
   mandee:            ALL_OS_KEYS,
   'mandee-business': ALL_OS_KEYS,
   swyft:             ALL_OS_KEYS,
-  school:            ALL_OS_KEYS,
+  school:            [...ALL_OS_KEYS, 'linux-arm64', 'linux-arm64-app'],
   wedding:           ALL_OS_KEYS,
   jashva:            ALL_OS_KEYS,
   'bharat-bandhu':   ALL_OS_KEYS,
@@ -116,6 +116,8 @@ const PLATFORM_EXT = {
   'windows-x64':    'msi',
   'linux-x64':      'deb',
   'linux-x64-app':  'AppImage',
+  'linux-arm64':    'deb',
+  'linux-arm64-app':'AppImage',
   'android':        'apk',
   'ios':            'ipa',
   'web':            null,
@@ -124,18 +126,21 @@ const PLATFORM_EXT = {
 // Filename stem overrides, where the manifest's platform KEY is not the string
 // that appears in the artifact's FILENAME.
 //
-// Only `linux-x64-app` differs today. The Linux template builds the AppImage as
-// `<product>-<version>-linux-x64.AppImage` (release-linux-template.yml: the
-// GitHub upload at ~line 218 and the R2 mirror at ~line 267 both use that name),
-// but the manifest key for it is `linux-x64-app` so that DEB and AppImage can be
-// independently `available`. Deriving the filename from the key produced
-// `<product>-<version>-linux-x64-app.AppImage` — a file that is never built,
-// never uploaded and never mirrored, so BOTH `direct_url` and `r2_url` for every
-// AppImage entry pointed at nothing. Same defect class as the r2_url host bug
-// above; found while verifying that fix (2026-08-13).
+// AppImage assets use the architecture stem without the manifest's -app suffix,
+// allowing the DEB and AppImage to advertise availability independently.
 const PLATFORM_FILE_STEM = {
-  'linux-x64-app': 'linux-x64',
+  'linux-x64-app':   'linux-x64',
+  'linux-arm64-app': 'linux-arm64',
 };
+
+function artifactUrl(product, version, platform, filename) {
+  // The existing versioned binary host can serve the new installers even while
+  // the optional platform shortcut is rolling out across the two edge surfaces.
+  if (platform === 'linux-arm64' || platform === 'linux-arm64-app') {
+    return `${R2_RELEASES}/${product}/${version}/${filename}`;
+  }
+  return `${BASE_URL}/${product}/${version}/${platform}`;
+}
 
 /** Artifact filename for a manifest platform key — the name CI actually produces. */
 function artifactFilename(product, version, platform, ext) {
@@ -144,6 +149,7 @@ function artifactFilename(product, version, platform, ext) {
 }
 
 const WEB_URLS = {
+  school: 'https://meritday.com/app/',
   jashva: 'https://jashva.com/app/',
   wedding: 'https://friendly.wedding',
 };
@@ -247,7 +253,7 @@ async function buildManifest(product, version, build, releasedAt, releaseNotes, 
     }
 
     platforms[platform] = {
-      url:        `${BASE_URL}/${product}/${version}/${platform}`,
+      url:        artifactUrl(product, version, platform, filename),
       direct_url: `${GH_DOWNLOAD}/${tagName}/${filename}`,
       // r2_url points at the R2 mirror; the worker prefers this over direct_url
       // when present. Same filename scheme as the GitHub release asset.
@@ -322,7 +328,7 @@ async function patchPlatform(product, version, build, releasedAt, releaseNotes, 
       process.stdout.write(sha256 ? ` ✓ sha256 ok, ${(size_bytes/1024/1024).toFixed(1)} MB\n` : ` – not found\n`);
     }
     manifest.platforms[platform] = {
-      url:        `${BASE_URL}/${product}/${version}/${platform}`,
+      url:        artifactUrl(product, version, platform, filename),
       direct_url: `${GH_DOWNLOAD}/${tagName}/${filename}`,
       r2_url:     `${R2_RELEASES}/${product}/${version}/${filename}`,
       sha256,
@@ -367,7 +373,7 @@ async function main() {
   if (!product || !version) {
     console.log('Usage: node update-manifest.js --product <slug> --version <x.y.z> --build <n> [options]');
     console.log('Options: --released-at <ISO> --release-notes <text> --release-notes-hi <text> --platform <key> --skip-fetch');
-    console.log('--platform <key>: patches a single entry (macos-arm64, macos-x64, windows-x64, linux-x64, android, ios, web) instead of rebuilding the whole manifest.');
+    console.log('--platform <key>: patches a single platform entry instead of rebuilding the whole manifest.');
     process.exit(1);
   }
   if (!VALID.includes(product)) {
