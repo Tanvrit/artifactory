@@ -92,7 +92,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - name: Register post-job workspace cleanup
-        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
+        uses: Tanvrit/artifactory/.github/actions/workspace-cleanup@b2815719e175c6df219a785c2a03232f0a1e973d
       # Per-runner, persistent GRADLE_USER_HOME (2026-09-24). Concurrent Gradle
       # builds sharing one home corrupt each other's artifact-transform cache
       # (FileNotFoundException on jars Gradle itself just produced, measured on

@@ -132,7 +132,7 @@ jobs:
       TANVRIT_TELEMETRY_API_RELAY_ENABLED: ${{ inputs.telemetry_api_relay_enabled }}
     steps:
       - name: Register post-job workspace cleanup
-        uses: tanvrit/artifactory/.github/actions/workspace-cleanup@main
+        uses: Tanvrit/artifactory/.github/actions/workspace-cleanup@b2815719e175c6df219a785c2a03232f0a1e973d
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ inputs.release_channel == 'beta' && '0' || '1' }}

@@ -44,6 +44,8 @@ jobs:
         # Declared, never inherited: the `tanvrit` group is heterogeneous.
         shell: bash
     steps:
+      - name: Register workspace cleanup
+        uses: Tanvrit/artifactory/.github/actions/workspace-cleanup@b2815719e175c6df219a785c2a03232f0a1e973d
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Check every job runs on a self-hosted runner
         run: bash scripts/check-self-hosted-runners.sh
