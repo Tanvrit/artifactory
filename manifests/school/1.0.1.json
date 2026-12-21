@@ -3,9 +3,9 @@
   "display_name": "MeritDay",
   "tagline": "Education Management for Bharat",
   "version": "1.0.1",
-  "build": 251,
-  "released_at": "2026-12-21T17:20:41Z",
-  "release_notes": "MeritDay web now lets families check school admissions with a public preview code. Changing schools clears the student draft after confirmation.",
+  "build": 253,
+  "released_at": "2026-12-21T18:13:20Z",
+  "release_notes": "Check admissions with a school preview code in the MeritDay help centre. The form works while fonts load. Changing schools clears the student draft after confirmation.",
   "release_notes_hi": "",
   "min_required_version": "1.0.0",
   "platforms": {
