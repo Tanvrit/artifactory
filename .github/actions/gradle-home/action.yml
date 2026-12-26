@@ -184,6 +184,52 @@ runs:
           sed -i.v6bak -e 's| -Djava.net.preferIPv6Addresses=true||g' "$props" && rm -f "$props.v6bak"
         fi
 
+        # Disk-pressure cleanup (2026-12-27). Every runner keeps up to three
+        # full Gradle homes (its own, -main and -pr) and nothing ever pruned
+        # them, so the GX10 PR VMs' data disks filled and Jashva's web release
+        # died with "No space left on device" while resolving dependencies.
+        # Only THIS runner's homes are touched: a runner runs one job at a time,
+        # so nothing else is using them. Under pressure, regenerable caches go
+        # first (build cache, transforms, compiled scripts, daemon logs, caches
+        # of other Gradle versions, old wrapper dists); if the disk is still
+        # short, the dependency caches are dropped too and re-download.
+        free_mb() { df -Pm "$1" 2>/dev/null | awk 'NR==2{print $4}'; }
+        min_free_mb=${TANVRIT_CI_MIN_FREE_MB:-20480}
+        avail=$(free_mb "$home"); avail=${avail:-0}
+        if [ "$avail" -lt "$min_free_mb" ]; then
+          echo "::warning::only ${avail} MB free under $home (want ${min_free_mb}); pruning this runner's Gradle caches"
+          own_homes="$home"
+          for h in "${home%-main}-pr" "${home%-pr}-main" "$HOME/.gradle-ci/pr/$key" "$HOME/.gradle-ci/main/$key"; do
+            [ -d "$h" ] && [ "$h" != "$home" ] && own_homes="$own_homes $h"
+          done
+          gradle_version=$(sed -n 's#^distributionUrl=.*gradle-\([0-9.]*\)-.*#\1#p' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1)
+          for h in $own_homes; do
+            [ -d "$h/caches" ] || continue
+            rm -rf "$h"/caches/build-cache-* "$h"/caches/transforms-* "$h"/caches/*/transforms \
+                   "$h"/caches/*/kotlin-dsl "$h"/caches/*/scripts "$h"/caches/*/scripts-remapped \
+                   "$h"/caches/journal-1 "$h"/daemon/*/*.log 2>/dev/null || true
+            for v in "$h"/caches/[0-9]*; do
+              [ -d "$v" ] || continue
+              [ -n "$gradle_version" ] && [ "$(basename "$v")" = "$gradle_version" ] && continue
+              rm -rf "$v"
+            done
+            find "$h/wrapper/dists" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+          done
+          avail=$(free_mb "$home"); avail=${avail:-0}
+          if [ "$avail" -lt "$min_free_mb" ]; then
+            for h in $own_homes; do
+              [ "$h" = "$home" ] && continue
+              rm -rf "$h/caches/modules-2"
+            done
+            avail=$(free_mb "$home"); avail=${avail:-0}
+          fi
+          if [ "$avail" -lt "$min_free_mb" ]; then
+            rm -rf "$home/caches/modules-2"
+            avail=$(free_mb "$home"); avail=${avail:-0}
+          fi
+          echo "after pruning: ${avail} MB free under $home"
+        fi
+
         echo "GRADLE_USER_HOME=$home" >> "$GITHUB_ENV"
         echo "home=$home" >> "$GITHUB_OUTPUT"
         echo "trust=$trust" >> "$GITHUB_OUTPUT"
