@@ -1,0 +1,11 @@
+name = "tanvrit-ci-artifacts"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[[routes]]
+pattern = "artifacts.tanvrit.com"
+custom_domain = true
+
+[[r2_buckets]]
+binding = "ARTIFACTS"
+bucket_name = "tanvrit-artifacts"
