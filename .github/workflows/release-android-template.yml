@@ -468,9 +468,10 @@ jobs:
         if: >-
           steps.guard.outputs.supported == 'true' && inputs.retain_ci_artifacts &&
           steps.signature_verify.outcome == 'success' && steps.ci_artifact_allowlist.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: Tanvrit/artifactory/.github/actions/r2-artifact@ab8ac8843c610cf46dc7ffd620f8c72d695b840c # R2 (GitHub artifact quota is full)
         continue-on-error: true
         with:
+          mode: upload
           name: android-ci-${{ inputs.product }}-${{ inputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ inputs.product }}-${{ inputs.version }}-android.apk
@@ -478,8 +479,6 @@ jobs:
             ${{ inputs.product }}-${{ inputs.version }}-android.aab
             ${{ inputs.product }}-${{ inputs.version }}-android.aab.sha256
           if-no-files-found: error
-          retention-days: 3
-          compression-level: 0
 
       # Actions storage can be exhausted independently of Release asset storage.
       # A private same-repository draft is the only fallback; neither transport
