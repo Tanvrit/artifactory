@@ -1,7 +1,7 @@
 name: R2 artifact
 description: >
-  Upload or download CI files through artifacts.tanvrit.com (R2 bucket
-  tanvrit-artifacts, deleted after 14 days) instead of GitHub Actions artifacts,
+  Upload or download CI files through ci-artifacts.tanvrit.com (private R2 bucket
+  tanvrit-ci-artifacts, deleted after 14 days) instead of GitHub Actions artifacts,
   whose org quota is full. Authenticates with the job's GitHub OIDC token, so the
   calling job needs `permissions: id-token: write`. A job writes only under its
   own run; it may read any run of its own repository. Works on Linux, macOS
@@ -43,7 +43,7 @@ runs:
         MISSING: ${{ inputs.if-no-files-found }}
       run: |
         set -euo pipefail
-        base="https://artifacts.tanvrit.com/v1/$REPO/$RUN/$NAME"
+        base="https://ci-artifacts.tanvrit.com/v1/$REPO/$RUN/$NAME"
         [[ "$NAME" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad artifact name '$NAME'"; exit 1; }
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
           echo "::error::No OIDC token available: add 'permissions: id-token: write' to the calling job"; exit 1
@@ -89,7 +89,7 @@ runs:
               parts+="]"
               retry curl -fsS -X POST "${auth[@]}" -H 'content-type: application/json' --data "$parts" "$base/$n?mpu=$id&complete" >/dev/null
             fi
-            echo "Uploaded $n ($size bytes, sha256 $h) → r2://tanvrit-artifacts/ci/tanvrit/$REPO/$RUN/$NAME/$n"
+            echo "Uploaded $n ($size bytes, sha256 $h) → r2://tanvrit-ci-artifacts/ci/tanvrit/$REPO/$RUN/$NAME/$n"
             names+=("$n")
           done
         elif [ "$MODE" = download ]; then
@@ -101,7 +101,8 @@ runs:
             n=$(printf '%s' "$e" | sed -E 's/.*"name":"([^"]+)".*/\1/'); want=$(printf '%s' "$e" | sed -E 's/.*"sha256":"?([0-9a-f]{64}|null)"?.*/\1/')
             [[ "$n" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad name in listing"; exit 1; }
             retry curl -fsS "${auth[@]}" -o "$PATHS/$n" "$base/$n"
-            if [ "$want" != null ] && [ "$(sha "$PATHS/$n")" != "$want" ]; then echo "::error::$n failed its SHA-256 check"; exit 1; fi
+            [ "$want" != null ] || { echo "::error::$n has no recorded SHA-256"; exit 1; }
+            [ "$(sha "$PATHS/$n")" = "$want" ] || { echo "::error::$n failed its SHA-256 check"; exit 1; }
             echo "Downloaded $n"; names+=("$n")
           done <<< "$entries"
         else
@@ -127,7 +128,7 @@ runs:
         $token = (Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=tanvrit-artifacts").value
         Write-Output "::add-mask::$token"
         $h = @{ Authorization = "Bearer $token" }
-        $base = "https://artifacts.tanvrit.com/v1/$env:REPO/$env:RUN/$env:NAME"
+        $base = "https://ci-artifacts.tanvrit.com/v1/$env:REPO/$env:RUN/$env:NAME"
         function Retry([scriptblock]$b) { for ($i = 1; $i -le 4; $i++) { try { return & $b } catch { if ($i -eq 4) { throw }; Write-Output "retry ${i}: $($_.Exception.Message)"; Start-Sleep ($i * 10) } } }
         $names = @()
         if ($env:MODE -eq 'upload') {
@@ -166,7 +167,7 @@ runs:
               $json = ConvertTo-Json -InputObject $parts -Compress
               Retry { Invoke-RestMethod -Method Post -Headers $h -Uri "${uri}?mpu=$id&complete" -Body $json -ContentType 'application/json' } | Out-Null
             }
-            Write-Output "Uploaded $($f.Name) ($($f.Length) bytes, sha256 $sha) -> r2://tanvrit-artifacts/ci/tanvrit/$env:REPO/$env:RUN/$env:NAME/$($f.Name)"
+            Write-Output "Uploaded $($f.Name) ($($f.Length) bytes, sha256 $sha) -> r2://tanvrit-ci-artifacts/ci/tanvrit/$env:REPO/$env:RUN/$env:NAME/$($f.Name)"
             $names += $f.Name
           }
         } elseif ($env:MODE -eq 'download') {
@@ -177,7 +178,8 @@ runs:
             if ($e.name -notmatch '^[A-Za-z0-9._-]+$') { throw 'bad name in listing' }
             $dest = Join-Path $env:PATHS $e.name
             Retry { Invoke-WebRequest -UseBasicParsing -Headers $h -Uri "$base/$($e.name)" -OutFile $dest } | Out-Null
-            if ($e.sha256 -and (Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $e.sha256) { throw "$($e.name) failed its SHA-256 check" }
+            if (-not $e.sha256) { throw "$($e.name) has no recorded SHA-256" }
+            if ((Get-FileHash $dest -Algorithm SHA256).Hash.ToLowerInvariant() -ne $e.sha256) { throw "$($e.name) failed its SHA-256 check" }
             Write-Output "Downloaded $($e.name)"; $names += $e.name
           }
         } else { throw 'mode must be upload or download' }

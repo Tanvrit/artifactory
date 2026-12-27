@@ -1,4 +1,6 @@
-// CI artifact store: artifacts.tanvrit.com → R2 bucket tanvrit-artifacts.
+// CI artifact store: ci-artifacts.tanvrit.com → private R2 bucket tanvrit-ci-artifacts.
+// The bucket is bound to this Worker only; tanvrit-artifacts is shared with a
+// public download host and must never hold CI files.
 //
 // Why it exists: the org's GitHub Actions artifact quota is full, and the GX10
 // runners (Linux ARM64 VMs and the Windows VM) cannot complete a TLS handshake
@@ -121,8 +123,14 @@ export default {
 
     if (request.method === 'GET') {
       if (!target.file) {
-        const listed = await bucket.list({ prefix: target.prefix, limit: 1000 });
-        return json(200, { files: listed.objects.map((o) => ({ name: o.key.slice(target.prefix.length), size: o.size, sha256: o.customMetadata?.sha256 || null })) });
+        const files = [];
+        let cursor;
+        do {
+          const listed = await bucket.list({ prefix: target.prefix, include: ['customMetadata'], cursor });
+          for (const o of listed.objects) files.push({ name: o.key.slice(target.prefix.length), size: o.size, sha256: o.customMetadata?.sha256 || null });
+          cursor = listed.truncated ? listed.cursor : undefined;
+        } while (cursor);
+        return json(200, { files });
       }
       const obj = await bucket.get(target.key);
       if (!obj) return json(404, { error: 'no such artifact' });
@@ -132,14 +140,18 @@ export default {
     }
 
     if (!target.file) return json(400, { error: 'file name required' });
+    // Every file carries its digest so downloads can fail closed. Parts need none.
     const sha256 = request.headers.get('x-artifact-sha256') || '';
-    if (sha256 && !/^[0-9a-f]{64}$/.test(sha256)) return json(400, { error: 'bad x-artifact-sha256' });
-    const meta = { customMetadata: sha256 ? { sha256 } : {} };
+    const isPart = request.method === 'PUT' && mpu && mpu !== 'create';
+    const isComplete = request.method === 'POST' && mpu && mpu !== 'create';
+    if (!isPart && !isComplete && !/^[0-9a-f]{64}$/.test(sha256)) return json(400, { error: 'x-artifact-sha256 (64 lowercase hex) required' });
+    const meta = { customMetadata: { sha256 } };
 
     if (request.method === 'PUT' && !mpu) {
       const body = await readCapped(request);
       if (!body) return json(413, { error: `single PUT is limited to ${MAX_BODY} bytes; use multipart` });
-      const obj = await bucket.put(target.key, body, meta);
+      // R2 verifies the digest on write and rejects a mismatch.
+      const obj = await bucket.put(target.key, body, { ...meta, sha256 });
       return json(201, { key: target.key, size: obj.size });
     }
     if (request.method === 'POST' && mpu === 'create') {
