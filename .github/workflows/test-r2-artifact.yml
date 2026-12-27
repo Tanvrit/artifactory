@@ -1,0 +1,64 @@
+# Round-trips files through ci-artifacts.tanvrit.com on the GX10 Linux fleet and
+# the Windows runner, including a multipart (>64 MB) file and a cross-job read.
+name: Test R2 artifact action
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/actions/r2-artifact/**', 'workers/ci-artifacts/**', '.github/workflows/test-r2-artifact.yml']
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  upload:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, labels: '["self-hosted","Linux","ARM64"]' }
+          - { os: windows, labels: '["self-hosted","windows"]' }
+    runs-on:
+      group: tanvrit
+      labels: ${{ fromJSON(matrix.labels) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Make test files
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p t && echo small > t/small.txt
+          head -c 140000000 /dev/urandom > t/big.bin
+      - name: Make test files (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Force t | Out-Null
+          Set-Content t\small.txt small
+          $b = New-Object byte[] 140000000; (New-Object Random).NextBytes($b); [IO.File]::WriteAllBytes("$PWD\t\big.bin", $b)
+      - uses: ./.github/actions/r2-artifact
+        with: { mode: upload, name: 'rt-${{ matrix.os }}', path: "t/*" }
+  download:
+    needs: upload
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, labels: '["self-hosted","Linux","ARM64"]', from: windows }
+          - { os: windows, labels: '["self-hosted","windows"]', from: linux }
+    runs-on:
+      group: tanvrit
+      labels: ${{ fromJSON(matrix.labels) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: dl
+        uses: ./.github/actions/r2-artifact
+        with: { mode: download, name: 'rt-${{ matrix.from }}', path: got }
+      - name: Check
+        shell: bash
+        if: runner.os != 'Windows'
+        run: test "$(wc -c < got/big.bin)" -eq 140000000 && grep -q small got/small.txt
+      - name: Check (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: if ((Get-Item got\big.bin).Length -ne 140000000) { throw 'size' }
