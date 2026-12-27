@@ -98,29 +98,16 @@ on:
 jobs:
   build-windows:
     name: Windows x64
-    # Self-hosted only — org policy 2026-09-11: no workflow in any Tanvrit
-    # repo may name a GitHub-hosted image. This job was the exception with the
-    # best reason in the whole workspace, and moving it has a KNOWN COST that
-    # is recorded here rather than discovered by whoever cuts the next release.
+    # Self-hosted only — org policy 2026-09-11: no GitHub-hosted images.
     #
-    # It ran on hosted `windows-latest` because the fleet's Windows box runs
-    # its runner service as NetworkService — a non-interactive session where
-    # WiX light's ICE validation cannot run. Every fleet MSI build ever
-    # attempted died there with `light` exit 216, while the same light.exe
-    # succeeds interactively on that machine (probe evidence: run
-    # 33002809360). Nothing about that has changed, so THIS JOB IS EXPECTED TO
-    # FAIL with exit 216 until the underlying fix lands.
-    #
-    # The fix is one operator action on the box, not a code change:
-    #   1. services.msc -> the GitHub Actions runner service -> Log On tab
-    #   2. switch from NetworkService to a real user account with a desktop
-    #      session, restart the service
-    #   3. dispatch this workflow once and confirm a green MSI
-    #
-    # Until then the "Diagnose WiX ICE preflight" step below turns the exit
-    # 216 into a legible message instead of a raw linker error, because a
-    # release engineer hitting this deserves to be told the cause in the log
-    # rather than have to find this comment.
+    # Runs on gx10-windows-01 (Windows 11 ARM64 VM on the GX10). Its runner
+    # service logs on as LocalSystem (changed 2026-12-27): WiX light's ICE
+    # validation needs the Windows Installer service, which NetworkService
+    # cannot reach (LGHT0217 / exit 216). The JDK below is x64 on purpose:
+    # jpackage bundles the JDK's own runtime and Compose bundles skiko for the
+    # JVM's arch, so an ARM64 JDK would ship an installer most PCs cannot run.
+    # x64 Java runs under Windows-on-ARM emulation. Proven green on
+    # Tanvrit/app-lekhita run 52108470318.
     runs-on:
       group: tanvrit
       labels: [self-hosted, windows]
@@ -131,27 +118,38 @@ jobs:
     env:
       TANVRIT_TELEMETRY_API_RELAY_ENABLED: ${{ inputs.telemetry_api_relay_enabled }}
     steps:
+      # Git for Windows puts only git.exe on the machine PATH; every
+      # `shell: bash` step below needs its bash.exe.
+      - name: Put Git Bash on PATH
+        shell: pwsh
+        run: |
+          $bin = Join-Path $env:ProgramFiles 'Git\bin'
+          if (-not (Test-Path (Join-Path $bin 'bash.exe'))) { throw "Git Bash not found at $bin" }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
       - name: Register post-job workspace cleanup
         uses: Tanvrit/artifactory/.github/actions/workspace-cleanup@b2815719e175c6df219a785c2a03232f0a1e973d
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: ${{ inputs.release_channel == 'beta' && '0' || '1' }}
+      # The workspace can predate the runner's current service account, and
+      # the builds stamp versions from git, which refuses a foreign-owned repo.
+      - name: Trust the workspace for git
+        shell: pwsh
+        run: git config --global --add safe.directory ($env:GITHUB_WORKSPACE -replace '\\','/')
 
-      # WiX light's ICE validation instantiates the Windows Installer COM
-      # server, which needs an interactive desktop. Under a NetworkService
-      # logon there is none, and light dies with exit 216 — an error that
-      # reads like a corrupt object file and is not one. Say so up front.
+      # WiX light's ICE validation needs the Windows Installer service, which a
+      # NetworkService logon cannot reach (light: LGHT0217 / exit 216 — reads
+      # like a corrupt object file and is not one). Say so up front.
       - name: Diagnose WiX ICE preflight
         shell: bash
         run: |
+          account="$(whoami)"
           echo "runner:  $RUNNER_NAME"
-          echo "user:    ${USERNAME:-${USER:-unknown}}"
-          echo "session: ${SESSIONNAME:-<none>}"
-          if [ -z "${SESSIONNAME:-}" ] || [ "${USERNAME:-}" = "$(hostname)\$" ]; then
-            echo "::warning title=WiX ICE validation will likely fail::This runner has no interactive session (SESSIONNAME empty / machine-account logon). WiX light exits 216 here — see the runs-on comment in this file for the one-time service reconfiguration that fixes it. The MSI step below is expected to fail until then."
-          else
-            echo "Interactive session present — ICE validation should run."
-          fi
+          echo "account: $account"
+          case "$account" in
+            *"network service"*) echo "::warning title=WiX ICE validation will fail::The runner service logs on as NetworkService. Switch it to LocalSystem (sc.exe config <service> obj= LocalSystem) and restart it; see the runs-on comment in this file." ;;
+            *) echo "Runner account can reach the Windows Installer service." ;;
+          esac
 
       - name: Validate desktop release channel
         shell: bash
@@ -217,7 +215,7 @@ jobs:
 
       - uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         if: steps.guard.outputs.supported == 'true'
-        with: { distribution: temurin, java-version: '21' }
+        with: { distribution: temurin, java-version: '21', architecture: x64 }
       - uses: gradle/actions/setup-gradle@3f5f9adaf7d9fecd50b5935e54106014257a94e6 # v6.4.0
         if: steps.guard.outputs.supported == 'true'
 
