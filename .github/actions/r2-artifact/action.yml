@@ -48,13 +48,19 @@ runs:
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
           echo "::error::No OIDC token available: add 'permissions: id-token: write' to the calling job"; exit 1
         fi
-        token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-          "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=tanvrit-artifacts" | sed -E 's/.*"value":"([^"]+)".*/\1/')
-        [ -n "$token" ] || { echo "::error::OIDC token request failed"; exit 1; }
-        echo "::add-mask::$token"
-        auth=(-H "Authorization: Bearer $token")
+        # OIDC tokens are short-lived; a multi-part upload can outlast one, so take a
+        # fresh token before every request.
+        refresh() {
+          local token
+          token=$(curl -fsS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=tanvrit-artifacts" | sed -E 's/.*"value":"([^"]+)".*/\1/')
+          [ -n "$token" ] || { echo "::error::OIDC token request failed" >&2; return 1; }
+          echo "::add-mask::$token" >&2
+          auth=(-H "Authorization: Bearer $token")
+        }
+        refresh || exit 1
         sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-        retry() { local n; for n in 1 2 3 4; do "$@" && return 0; echo "retry $n: $*" | sed -E 's/Bearer [^ ]+/Bearer ***/' >&2; sleep $((n * 10)); done; return 1; }
+        retry() { local n; for n in 1 2 3 4; do refresh || return 1; "$@" "${auth[@]}" && return 0; echo "retry $n: $*" | sed -E 's/Bearer [^ ]+/Bearer ***/' >&2; sleep $((n * 10)); done; return 1; }
         tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
         names=()
         if [ "$MODE" = upload ]; then
@@ -76,31 +82,31 @@ runs:
             n=$(basename "$f"); [[ "$n" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::file name '$n' must be letters, digits, . _ -"; exit 1; }
             h=$(sha "$f"); size=$(wc -c < "$f" | tr -d ' ')
             if [ "$size" -le "$chunk" ]; then
-              retry curl -fsS -X PUT "${auth[@]}" -H "x-artifact-sha256: $h" --data-binary @"$f" "$base/$n" >/dev/null
+              retry curl -fsS -X PUT -H "x-artifact-sha256: $h" --data-binary @"$f" "$base/$n" >/dev/null
             else
-              id=$(retry curl -fsS -X POST "${auth[@]}" -H "x-artifact-sha256: $h" "$base/$n?mpu=create" | sed -E 's/.*"uploadId":"([^"]+)".*/\1/')
+              id=$(retry curl -fsS -X POST -H "x-artifact-sha256: $h" "$base/$n?mpu=create" | sed -E 's/.*"uploadId":"([^"]+)".*/\1/')
               rm -f "$tmp"/part.*; split -b "$chunk" -a 4 "$f" "$tmp/part."
               i=0; parts="["
               for p in "$tmp"/part.*; do
                 i=$((i + 1))
-                et=$(retry curl -fsS -X PUT "${auth[@]}" --data-binary @"$p" "$base/$n?mpu=$id&part=$i" | sed -E 's/.*"etag":"([^"]+)".*/\1/')
+                et=$(retry curl -fsS -X PUT --data-binary @"$p" "$base/$n?mpu=$id&part=$i" | sed -E 's/.*"etag":"([^"]+)".*/\1/')
                 [ $i -gt 1 ] && parts+=","; parts+="{\"partNumber\":$i,\"etag\":\"$et\"}"
               done
               parts+="]"
-              retry curl -fsS -X POST "${auth[@]}" -H 'content-type: application/json' --data "$parts" "$base/$n?mpu=$id&complete" >/dev/null
+              retry curl -fsS -X POST -H 'content-type: application/json' --data "$parts" "$base/$n?mpu=$id&complete" >/dev/null
             fi
             echo "Uploaded $n ($size bytes, sha256 $h) → r2://tanvrit-ci-artifacts/ci/tanvrit/$REPO/$RUN/$NAME/$n"
             names+=("$n")
           done
         elif [ "$MODE" = download ]; then
           mkdir -p "$PATHS"
-          list=$(retry curl -fsS "${auth[@]}" "$base/")
+          list=$(retry curl -fsS "$base/")
           entries=$(printf '%s' "$list" | grep -oE '"name":"[^"]+","size":[0-9]+,"sha256":("[0-9a-f]{64}"|null)' || true)
           [ -n "$entries" ] || { echo "::error::No files in artifact $NAME of run $RUN"; exit 1; }
           while IFS= read -r e; do
             n=$(printf '%s' "$e" | sed -E 's/.*"name":"([^"]+)".*/\1/'); want=$(printf '%s' "$e" | sed -E 's/.*"sha256":"?([0-9a-f]{64}|null)"?.*/\1/')
             [[ "$n" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::bad name in listing"; exit 1; }
-            retry curl -fsS "${auth[@]}" -o "$PATHS/$n" "$base/$n"
+            retry curl -fsS -o "$PATHS/$n" "$base/$n"
             [ "$want" != null ] || { echo "::error::$n has no recorded SHA-256"; exit 1; }
             [ "$(sha "$PATHS/$n")" = "$want" ] || { echo "::error::$n failed its SHA-256 check"; exit 1; }
             echo "Downloaded $n"; names+=("$n")
