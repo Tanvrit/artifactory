@@ -53,6 +53,14 @@ All under `tanvrit/artifactory/.github/workflows/`. See [CI runner setup and nat
 | `release-web-template.yml` | self-hosted macOS ARM64 | Cloudflare Pages deploy of Wasm/JS bundle + optional Next.js landing merge |
 | `release-firebase-template.yml` | self-hosted macOS ARM64 | Firebase Hosting deploy (used by `desipops`; everyone else uses Cloudflare Pages) |
 
+The iOS template accepts `require_xcode_27: true` for releases that need Xcode
+and the iPhoneOS SDK at version 27 or later. The default remains the macOS ARM64
+pool. For an opted-in build the runner must also carry the `xcode-27` label.
+Verify both `xcodebuild -version` and `xcrun --sdk iphoneos --show-sdk-version`
+on that host before adding the label. The job rechecks both versions after any
+explicit Xcode selection and before compilation. The label alone does not
+switch the active Xcode installation.
+
 Each template begins with a **graceful-skip guard** that checks whether the
 caller platform's source even targets that OS:
 
