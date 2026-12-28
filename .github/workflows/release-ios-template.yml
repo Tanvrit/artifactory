@@ -97,6 +97,11 @@ on:
         type: string
         required: false
         default: 'app-store'
+      require_xcode_27:
+        description: 'Require a runner with Xcode and the iPhoneOS SDK at version 27 or newer.'
+        type: boolean
+        required: false
+        default: false
       xcode_version:
         description: |
           Major.minor Xcode version to select on the build runner (e.g., "26.1").
@@ -238,7 +243,7 @@ jobs:
       # self-hosted macOS pool. ARM64 is pinned because the Apple Silicon Macs are the only
       # runners with Xcode; the macmini (X64 runner agent) has Command Line Tools only, so
       # the xcodebuild archive/export steps below cannot run there.
-      labels: [self-hosted, macOS, ARM64]
+      labels: ${{ fromJSON(inputs.require_xcode_27 && '["self-hosted","macOS","ARM64","xcode-27"]' || '["self-hosted","macOS","ARM64"]') }}
     # Reusable template: `runs-on` resolves against the CALLING repository's runners,
     # not artifactory's, so the self-hosted macOS request here is satisfiable and is
     # left alone. What was missing is a ceiling — without `timeout-minutes` a wedged
@@ -414,8 +419,23 @@ jobs:
           xcode-select -p
           xcodebuild -version
 
+      - name: Check the active Xcode and device SDK before building
+        if: steps.guard.outputs.supported == 'true' && inputs.require_xcode_27
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode="$(xcodebuild -version | awk '$1 == "Xcode" {print $2}')"
+          sdk="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "Selected Xcode $xcode and iPhoneOS SDK $sdk"
+          for version in "$xcode" "$sdk"; do
+            if [[ ! "$version" =~ ^[0-9]+([.][0-9]+)*$ ]] || (( ${version%%.*} < 27 )); then
+              echo "::error::This release requires Xcode 27+ and the iPhoneOS 27+ SDK. Check the xcode-27 runner label and active developer directory."
+              exit 1
+            fi
+          done
+
       - name: Xcode version unpinned notice
-        if: steps.guard.outputs.supported == 'true' && inputs.xcode_version == ''
+        if: steps.guard.outputs.supported == 'true' && inputs.xcode_version == '' && !inputs.require_xcode_27
         shell: bash
         run: |
           echo "::warning::xcode_version input not set — building with whatever Xcode is active on this runner ($(xcode-select -p)). Apple enforces iOS 26 SDK for submissions since 2026-04-28; if this run is for App Store, pin an installed Xcode 26 or later version."
