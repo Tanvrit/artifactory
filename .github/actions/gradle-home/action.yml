@@ -198,26 +198,32 @@ runs:
         avail=$(free_mb "$home"); avail=${avail:-0}
         if [ "$avail" -lt "$min_free_mb" ]; then
           echo "::warning::only ${avail} MB free under $home (want ${min_free_mb}); pruning this runner's Gradle caches"
-          own_homes="$home"
+          own_homes=("$home")
           for h in "${home%-main}-pr" "${home%-pr}-main" "$HOME/.gradle-ci/pr/$key" "$HOME/.gradle-ci/main/$key"; do
-            [ -d "$h" ] && [ "$h" != "$home" ] && own_homes="$own_homes $h"
+            [ -d "$h" ] && [ "$h" != "$home" ] && own_homes+=("$h")
           done
-          gradle_version=$(sed -n 's#^distributionUrl=.*gradle-\([0-9.]*\)-.*#\1#p' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1)
-          for h in $own_homes; do
+          # SDK publication can prepare the home before checkout. Without a
+          # wrapper, keep version directories and prune regenerable outputs only.
+          gradle_version=''
+          if [ -f gradle/wrapper/gradle-wrapper.properties ]; then
+            gradle_version=$(sed -n 's#^distributionUrl=.*gradle-\([0-9.]*\)-.*#\1#p' gradle/wrapper/gradle-wrapper.properties 2>/dev/null | head -1)
+          fi
+          for h in "${own_homes[@]}"; do
             [ -d "$h/caches" ] || continue
             rm -rf "$h"/caches/build-cache-* "$h"/caches/transforms-* "$h"/caches/*/transforms \
                    "$h"/caches/*/kotlin-dsl "$h"/caches/*/scripts "$h"/caches/*/scripts-remapped \
                    "$h"/caches/journal-1 "$h"/daemon/*/*.log 2>/dev/null || true
             for v in "$h"/caches/[0-9]*; do
               [ -d "$v" ] || continue
-              [ -n "$gradle_version" ] && [ "$(basename "$v")" = "$gradle_version" ] && continue
+              [ -n "$gradle_version" ] || break
+              [ "$(basename "$v")" = "$gradle_version" ] && continue
               rm -rf "$v"
             done
             find "$h/wrapper/dists" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
           done
           avail=$(free_mb "$home"); avail=${avail:-0}
           if [ "$avail" -lt "$min_free_mb" ]; then
-            for h in $own_homes; do
+            for h in "${own_homes[@]}"; do
               [ "$h" = "$home" ] && continue
               rm -rf "$h/caches/modules-2"
             done
