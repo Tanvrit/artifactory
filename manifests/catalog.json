@@ -1,5 +1,5 @@
 {
-  "updated_at": "2026-12-21T18:13:30.133Z",
+  "updated_at": "2026-12-30T11:32:35.511Z",
   "products": {
     "friendly": {
       "version": "1.0.0",
@@ -34,7 +34,7 @@
     "school": {
       "version": "1.0.1",
       "build": 253,
-      "released_at": "2026-12-21T18:13:20Z",
+      "released_at": "2026-12-30T11:32:26Z",
       "manifest_url": "https://artifacts.tanvrit.com/school/latest.json"
     },
     "wedding": {

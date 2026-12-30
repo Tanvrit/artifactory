@@ -4,8 +4,8 @@
   "tagline": "Education Management for Bharat",
   "version": "1.0.1",
   "build": 253,
-  "released_at": "2026-12-21T18:13:20Z",
-  "release_notes": "Check admissions with a school preview code in the MeritDay help centre. The form works while fonts load. Changing schools clears the student draft after confirmation.",
+  "released_at": "2026-12-30T11:32:26Z",
+  "release_notes": "MeritDay now supports Linux ARM64 with Debian and AppImage downloads. The web app restores school access after sign-in. Check admissions with a school preview code in the MeritDay help centre.",
   "release_notes_hi": "",
   "min_required_version": "1.0.0",
   "platforms": {
@@ -93,19 +93,19 @@
       "url": "https://dl.tanvrit.com/releases/school/1.0.1/school-1.0.1-linux-arm64.deb",
       "direct_url": "https://github.com/tanvrit/artifactory/releases/download/school-v1.0.1/school-1.0.1-linux-arm64.deb",
       "r2_url": "https://dl.tanvrit.com/releases/school/1.0.1/school-1.0.1-linux-arm64.deb",
-      "sha256": "",
-      "size_bytes": 0,
+      "sha256": "0dc0f170bb006dafb4cd84938eee30165327bc884efc3e52291a49b33a9d82eb",
+      "size_bytes": 258031132,
       "format": "deb",
-      "available": false
+      "available": true
     },
     "linux-arm64-app": {
       "url": "https://dl.tanvrit.com/releases/school/1.0.1/school-1.0.1-linux-arm64.AppImage",
       "direct_url": "https://github.com/tanvrit/artifactory/releases/download/school-v1.0.1/school-1.0.1-linux-arm64.AppImage",
       "r2_url": "https://dl.tanvrit.com/releases/school/1.0.1/school-1.0.1-linux-arm64.AppImage",
-      "sha256": "",
-      "size_bytes": 0,
+      "sha256": "6fbf5d09708519a4fdffdf7cd00834b69ae6f20fd5bd0ecb5bc96ec39311dd62",
+      "size_bytes": 270912008,
       "format": "AppImage",
-      "available": false
+      "available": true
     }
   }
 }
